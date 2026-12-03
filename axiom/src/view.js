@@ -43,6 +43,8 @@ const OFF = vec4f(9.0, 9.0, 0.0, 1.0);
   if (cam.mode == 1u) { col = heatColor(p.heat); }
   if (cam.mode == 2u) { col = ct.rgb; }
   var a = clamp((trueR * trueR) / (r * r), 0.015, 1.0) * cam.bright;
+  // the heat and type lenses are read, not glowed: solid colours, no adding up
+  if (cam.mode != 0u) { a = 1.0; }
   if (cam.halo > 0.5) {
     // the halo pass: only what is giving off light, drawn as a soft glow
     if (shine < 0.05 || cam.mode != 0u) { o.pos = OFF; return o; }
@@ -137,7 +139,7 @@ const OFF = vec4f(9.0, 9.0, 0.0, 1.0);
       dev.queue.writeBuffer(this.ubuf, 0, this.u);
       let pass = enc.beginRenderPass({ colorAttachments: [{ view, clearValue: { r: 0.012, g: 0.016, b: 0.035, a: 1 }, loadOp: 'clear', storeOp: 'store' }] });
       pass.setBindGroup(0, this.bind);
-      pass.setPipeline(near ? this.pOver : this.pAdd);
+      pass.setPipeline(near || cam.mode ? this.pOver : this.pAdd);
       pass.draw(6, N);
       if (near && cam.bonds) { pass.setPipeline(this.pBond); pass.draw(6, N * 4); }
       pass.end();

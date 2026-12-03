@@ -26,7 +26,7 @@
   const G = {
     sim: null, view: null, worker: null, seed: 0, running: false, paused: false,
     cam: { x: 0, y: 0, zoom: 0.2, mode: 0, sel: -1, bonds: true },
-    speed: -1, maxSteps: 16, stepsPerSec: 0, inflight: 0, frameMs: 16,
+    speed: -1, maxSteps: 8, stepsPerSec: 0, inflight: 0, frameMs: 16,
     a: null, aAt: 0, aSteps: 0, reading: false, lastRead: 0,
     names: new Map(), selBody: -1, follow: false, picked: null,
     journal: [], seen: new Set(), shining: new Set(), structSeen: new Map(), stats0: null,
@@ -86,7 +86,7 @@
         const ms = performance.now() - t0;
         G.frameMs = G.frameMs * 0.9 + ms * 0.1;
         // Max speed: fit as many steps as the GPU can do in about 14 ms a frame
-        if (G.speed < 0 && n) G.maxSteps = Math.max(4, Math.min(1024, G.maxSteps * (ms < 12 ? 1.12 : ms > 20 ? 0.85 : 1)));
+        if (G.speed < 0 && n) G.maxSteps = Math.max(1, Math.min(1024, G.maxSteps * (ms < 12 ? 1.12 : ms > 20 ? 0.85 : 1)));
       });
     }
     if (now - stepWindow > 1000) { G.stepsPerSec = (stepAcc * 1000) / (now - stepWindow); stepAcc = 0; stepWindow = now; }

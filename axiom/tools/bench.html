@@ -3,6 +3,7 @@
 <script>
 // Time the law: ms per step in a diffuse phase and after collapse, plus physics totals.
 window.runBench = async (o) => {
+  if (o.sub) AXIOM.Sim.SUB = o.sub;
   const sim = await AXIOM.Sim.create(o.N, o.seed);
   sim.upload(AXIOM.genesis({ N: o.N, seed: o.seed, half: sim.HALF, clouds: o.clouds, spread: o.spread }));
   const done = () => sim.device.queue.onSubmittedWorkDone();
@@ -20,9 +21,24 @@ window.runBench = async (o) => {
 };
 
 // time each pass of the law on its own (repeated) to see where a step goes
+// a compressed, hot core of heavy types, like the inside of a star late in life
+window.denseState = (N, seed) => {
+  const r = new AXIOM.RNG(seed), buf = new ArrayBuffer(N * 32), f = new Float32Array(buf), u = new Uint32Array(buf);
+  const mix = [0, 0.01, 0.02, 0.29, 0.37, 0.15, 0.11, 0.04, 0.01];
+  const sp = 0.8, side = Math.ceil(Math.sqrt(N));
+  for (let k = 0; k < N; k++) {
+    const gx = k % side, gy = (k / side) | 0;
+    const x = (gx - side / 2 + (gy % 2) * 0.5) * sp + r.gauss() * 0.05, y = (gy - side / 2) * sp * 0.866 + r.gauss() * 0.05;
+    let v = r.float(), t = 1; while (t < 8 && v > mix[t]) { v -= mix[t]; t++; }
+    const o = k * 8, m = AXIOM.laws.TYPES[t].mass, sv = Math.sqrt(2 * 3 / m);
+    f[o] = x; f[o + 1] = y; f[o + 2] = r.gauss() * sv * 0.7; f[o + 3] = r.gauss() * sv * 0.7; u[o + 4] = t | (k << 8);
+  }
+  return { parts: buf };
+};
 window.runProfile = async (o) => {
+  if (o.sub) AXIOM.Sim.SUB = o.sub;
   const sim = await AXIOM.Sim.create(o.N, o.seed);
-  sim.upload(AXIOM.genesis({ N: o.N, seed: o.seed, half: sim.HALF, clouds: o.clouds, spread: o.spread }));
+  sim.upload(o.dense ? window.denseState(o.N, o.seed) : AXIOM.genesis({ N: o.N, seed: o.seed, half: sim.HALF, clouds: o.clouds, spread: o.spread }));
   const done = () => sim.device.queue.onSubmittedWorkDone();
   for (let s = 0; s < o.warm; s += 8) { sim.step(8); await done(); }
   const P = sim.P, N = o.N, NB = sim.NB, G0 = AXIOM.SIM.G0, wg = (x, k) => Math.ceil(x / k);

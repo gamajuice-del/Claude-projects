@@ -66,8 +66,9 @@ The law and the particle count are untouched. What changed is how the GPU does t
 * **Particles are kept in spatial order.** Every 8 steps the particle buffers are re-sorted into the order of the neighbour grid, and bond indices are remapped to match. Particles that interact then sit next to each other in memory. Each particle carries a permanent ID beside its type, so selection and inspection survive the re-sort.
 * **The far field is computed per grid cell, not per particle.** Gravity and light from everything beyond a particle's own neighbourhood are computed once for each occupied cell, as a value plus its gradient. A particle reads those and its 36 nearest cells instead of walking about 324 cells of the pyramid.
 * **Less fixed overhead.** The neighbour hash table is sized to the particle count, block sums are folded into the passes that read them, bucket counts are read without atomics, and light tallies are spread over 64 counters instead of one.
+* **Lighter neighbour reads.** Each step keeps a compact 16-byte copy of every particle's position and type. A neighbour check reads that first and touches the full record only for particles actually within reach; each hash bucket is visited once.
 * **The far field is refreshed every 8 steps** (0.24 time units), down from every 4. Gravity and light change far more slowly than that.
-* **Max speed** packs as many steps into each frame as the graphics card finishes in about 14 ms, and each frame goes to the GPU as one submission.
+* **Max speed** packs as many steps into each frame as the graphics card finishes in about 14 ms, down to a single step on slow cards so the view stays responsive, and each frame goes to the GPU as one submission.
 
 Measured on a software GPU (SwiftShader), same seed, before → after:
 
@@ -76,6 +77,8 @@ Measured on a software GPU (SwiftShader), same seed, before → after:
 | 32,768 | diffuse clouds | 210.8 → 54.1 (3.9×) |
 | 32,768 | after collapse | 228.7 → 66.5 (3.4×) |
 | 131,072 | diffuse clouds | 364.6 → 235.4 (1.5×) |
+
+Dense matter is the expensive case. Inside a crushed star core each particle touches about 40 neighbours, and the law requires every one of those interactions. Finer neighbour cells were tried and measured slower (1, 2 and 3 cells per reach: 179, 221 and 291 ms per step for a 65,536-particle dense core), so the grid stays at one cell per reach.
 
 Physics totals stayed equivalent: bonds, heat and type counts matched closely, and fusions varied only as much as two runs of a chaotic system do. The gain on a real graphics card is not measured; the spatial re-sort mostly helps memory behaviour, which matters more on real hardware than in the emulator. Run `node tools/bench.js` to time it yourself (`"profile":true` times each pass).
 

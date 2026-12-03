@@ -37,7 +37,7 @@ code{font:12px/1.35 "JetBrains Mono",ui-monospace,monospace}
 .spacer{flex:1}
 
 #side{position:fixed;top:64px;right:14px;width:340px;max-height:calc(100% - 84px);display:flex;flex-direction:column;gap:10px;z-index:4}
-.card{background:var(--glass);border:1px solid var(--line);border-radius:12px;padding:14px 16px;backdrop-filter:blur(6px);overflow:auto}
+.card{background:var(--glass);border:1px solid var(--line);border-radius:12px;padding:14px 16px;backdrop-filter:blur(6px);overflow-y:auto;overflow-x:hidden}
 .card h2{margin:0 0 2px;font-size:22px;line-height:1.1;font-weight:600}
 .card p{margin:6px 0}
 .sub{color:var(--mute);font-size:13px}
@@ -49,8 +49,9 @@ code{font:12px/1.35 "JetBrains Mono",ui-monospace,monospace}
 .bt{height:6px;background:rgba(255,255,255,.06);border-radius:3px;overflow:hidden}.bt i{display:block;height:100%;background:linear-gradient(90deg,#8fb4ff,#cfe0ff)}
 .bv{text-align:right;color:var(--mute);font-variant-numeric:tabular-nums}
 .structs{margin-top:10px;display:grid;gap:4px}
-.structs div{display:flex;justify-content:space-between;gap:10px;align-items:baseline;padding:4px 6px;border-radius:6px;background:rgba(255,255,255,.04)}
-.structs span{font-size:12px;color:var(--mute);white-space:nowrap}
+.structs div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 10px;align-items:baseline;padding:4px 6px;border-radius:6px;background:rgba(255,255,255,.04)}
+.structs code{overflow-wrap:anywhere;min-width:0}
+.structs span{font-size:12px;color:var(--mute);white-space:nowrap;margin-left:auto}
 .row{display:flex;gap:8px;margin-top:12px}
 #survey table{width:100%;border-collapse:collapse;font-size:13px}
 #survey th{font-weight:400;color:var(--mute);text-align:right;padding:2px 4px}

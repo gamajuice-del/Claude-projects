@@ -50,6 +50,7 @@ const OFF_CNT: u32 = ${OFF.cnt}u;
 const OFF_INV: u32 = ${OFF.inv}u;
 const OFF_CF: u32 = ${OFF.cf}u;
 const OFF_SPREAD: u32 = ${OFF.spread}u;
+const OFF_PK: u32 = ${OFF.pk}u;
 const OFF_FRING: u32 = ${OFF.fring}u;
 const FRING: u32 = ${FRING}u;
 var<private> LOFF: array<u32, ${GLEVELS}> = array<u32, ${GLEVELS}>(${LOFF.map((v) => v + 'u').join(',')});
@@ -64,7 +65,10 @@ const EMIT: f32 = ${K.emit};
 const LIGHTSPEED: f32 = ${K.lightSpeed.toFixed(3)};
 const TUNNEL: f32 = ${K.tunnel};
 const GCELL: f32 = ${(2 * HALF / G0).toFixed(4)};
-const CELL: f32 = REACH;
+// neighbour cells are a fraction of the interaction reach; each particle skips the
+// cells whose nearest edge is already out of reach
+const SUBI: i32 = ${cfg.SUB};
+const CELL: f32 = REACH / ${cfg.SUB}.0;
 
 struct Part { pos: vec2f, vel: vec2f, kind: u32, glow: f32, heat: f32, lum: f32 };
 struct Tables { types: array<vec4f, ${NT * 2}>, pairs: array<vec4f, ${NT * NT}> };
@@ -99,6 +103,8 @@ fn clearCounts(@builtin(global_invocation_id) g: vec3u) {
 fn countCells(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x; if (i >= N) { return; }
   let p = parts[i];
+  // compact copy for neighbour searches: position and kind only
+  idx[OFF_PK + i * 4u] = bitcast<u32>(p.pos.x); idx[OFF_PK + i * 4u + 1u] = bitcast<u32>(p.pos.y); idx[OFF_PK + i * 4u + 2u] = p.kind;
   if (typ(p.kind) == 0u) { idx[OFF_CELL + i] = NONE; idx[OFF_RANK + i] = atomicAdd(&atom[OFF_STATS + 16u], 1u); return; }
   let h = hashCell(cellOf(p.pos));
   idx[OFF_CELL + i] = h;
@@ -348,27 +354,41 @@ fn forceOne(i: u32) -> u32 {
   var bestF = NONE; var bestFd = 0.0;
   let freeI = vali > nb;
   let c = cellOf(p.pos);
-  for (var dy = -1; dy <= 1; dy++) {
-    for (var dx = -1; dx <= 1; dx++) {
-      let cc = c + vec2i(dx, dy);
-      let h = hashCell(cc);
+  let rel = (p.pos + vec2f(HALF)) - vec2f(c) * CELL;
+  var seen: array<u32, 25>; var nseen = 0u;
+  for (var dy = -SUBI; dy <= SUBI; dy++) {
+    var gy = 0.0;
+    if (dy > 0) { gy = f32(dy) * CELL - rel.y; } else if (dy < 0) { gy = rel.y - f32(dy + 1) * CELL; }
+    if (gy > REACH) { continue; }
+    for (var dx = -SUBI; dx <= SUBI; dx++) {
+      var gx = 0.0;
+      if (dx > 0) { gx = f32(dx) * CELL - rel.x; } else if (dx < 0) { gx = rel.x - f32(dx + 1) * CELL; }
+      if (gx * gx + gy * gy > REACH * REACH) { continue; }
+      let h = hashCell(c + vec2i(dx, dy));
+      // two neighbour cells can share a hash bucket: visit each bucket once. Particles of
+      // non-neighbour cells sharing it are always beyond reach and drop out below.
+      var dup = false;
+      for (var k = 0u; k < nseen; k++) { if (seen[k] == h) { dup = true; } }
+      if (dup) { continue; }
+      seen[nseen] = h; nseen++;
       let start = bucketStart(h);
       let cnt = idx[OFF_CNT + h];
       for (var n = 0u; n < cnt; n++) {
         let j = idx[OFF_SORTED + start + n];
         if (j == i) { continue; }
-        let q = parts[j];
-        if (any(cellOf(q.pos) != cc)) { continue; }
-        let d = q.pos - p.pos;
+        let qpos = vec2f(bitcast<f32>(idx[OFF_PK + j * 4u]), bitcast<f32>(idx[OFF_PK + j * 4u + 1u]));
+        let d = qpos - p.pos;
         let r2 = dot(d, d);
         if (r2 > REACH * REACH) { continue; }
+        let qkind = idx[OFF_PK + j * 4u + 2u];
+        let qvel = parts[j].vel;
         let r = max(sqrt(r2), 1e-4);
-        let tj = typ(q.kind);
+        let tj = typ(qkind);
         let Tj0 = T.types[tj * 2u];
         let s = 0.5 * (si + Tj0.y);
         nAll += 1.0;
         if (dot(d, fdir) > 0.0) { nFront += 1.0; }
-        vsum += q.vel * Tj0.x; msum += Tj0.x;
+        vsum += qvel * Tj0.x; msum += Tj0.x;
         let bonded = keep.x == j || keep.y == j || keep.z == j || keep.w == j;
         if (bonded) { continue; }
         let pr = T.pairs[ti * NT + tj];
@@ -507,6 +527,7 @@ fn lightBalance() {
       let nb = 1 << 14; while (nb < N) nb <<= 1;
       this.NB = Math.min(nb, 1 << 19);
       this.HALF = 2048;
+      this.SUB = Sim.SUB || 1;   // neighbour cells per interaction reach (finer measured slower)
       this.steps = 0;
     }
 
@@ -521,10 +542,10 @@ fn lightBalance() {
       OFF.cf = pyrCells;
       const atomWords = OFF.grid + G0 * G0 * 4;
       OFF.bs = NB; OFF.rank = NB + 1024; OFF.cell = OFF.rank + N; OFF.sorted = OFF.cell + N; OFF.prop = OFF.sorted + N; OFF.fprop = OFF.prop + N; OFF.step = OFF.fprop + N;
-      OFF.cnt = OFF.step + 4; OFF.inv = OFF.cnt + NB;
-      const idxWords = OFF.inv + N;
+      OFF.cnt = OFF.step + 4; OFF.inv = OFF.cnt + NB; OFF.pk = OFF.inv + N;
+      const idxWords = OFF.pk + N * 4;
       this.OFF = OFF; this.GLEVELS = GLEVELS;
-      const code = wgsl({ N, NB, HALF: this.HALF, GLEVELS, LOFF, OFF });
+      const code = wgsl({ N, NB, HALF: this.HALF, GLEVELS, LOFF, OFF, SUB: this.SUB });
       const module = dev.createShaderModule({ code });
       const info = await module.getCompilationInfo();
       const errs = info.messages.filter((m) => m.type === 'error');
