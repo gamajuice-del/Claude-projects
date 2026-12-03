@@ -1,0 +1,43 @@
+// Lab bench for the law: states of matter and conservation.
+// usage: node tools/matter.js [matter|conserve|all]
+const { chromium } = require('playwright');
+const http = require('http'); const fs = require('fs'); const path = require('path');
+const root = path.join(__dirname, '..');
+const what = process.argv[2] || 'all';
+const pure = (z) => { const m = new Array(9).fill(0); m[z] = 1; return m; };
+const mix = (o) => { const m = new Array(9).fill(0); let s = 0; for (const k in o) s += o[k]; for (const k in o) m[+k] = o[k] / s; return m; };
+const materials = [
+  ['Ae (Z1, valence 1)', pure(1)], ['No (Z2, valence 0)', pure(2)], ['Ky (Z3, valence 4)', pure(3)], ['Vy (Z4, valence 2)', pure(4)],
+  ['Tz (Z5, valence 3)', pure(5)], ['Qs (Z6, valence 4)', pure(6)], ['Mx (Z7, valence 2)', pure(7)], ['Xn (Z8, valence 1)', pure(8)],
+  ['Ae:Vy 2:1', mix({ 1: 2, 4: 1 })],
+  ['Ithqo mix', mix({ 1: 22, 2: 41, 3: 24, 4: 4.1, 5: 1.6, 6: 3.6, 7: 2.6, 8: 0.5 })],
+  ['Rispha mix', mix({ 1: 0.2, 2: 1.5, 3: 29, 4: 37, 5: 15, 6: 11, 7: 4.1, 8: 0.7 })],
+];
+const heats = [0.01, 0.03, 0.08, 0.15, 0.3, 0.6, 1.2];
+const srv = http.createServer((req, res) => {
+  const p = path.join(root, decodeURIComponent(req.url.split('?')[0]));
+  if (!p.startsWith(root) || !fs.existsSync(p)) { res.writeHead(404); return res.end(); }
+  res.writeHead(200, { 'Content-Type': p.endsWith('.html') ? 'text/html' : 'text/javascript' }); fs.createReadStream(p).pipe(res);
+}).listen(0, async () => {
+  const b = await chromium.launch({ args: ['--enable-unsafe-webgpu'] });
+  const pg = await b.newPage();
+  pg.on('pageerror', (e) => console.log('PAGEERROR', e.message));
+  pg.on('console', (m) => { if (m.type() === 'error') console.log('console:', m.text()); });
+  await pg.goto(`http://localhost:${srv.address().port}/tools/matter.html`);
+  const out = {};
+  if (what === 'matter' || what === 'all') {
+    const t0 = Date.now();
+    out.matter = await pg.evaluate((o) => window.runMatter(o), { materials, heats, perSample: 400, settle: 200, t1: 1000, t2: 1300, t3: 1600, gap: 240 });
+    console.log(`states of matter (${((Date.now() - t0) / 1000).toFixed(0)}s)`);
+    for (const r of out.matter) console.log(JSON.stringify(r));
+  }
+  if (what === 'conserve' || what === 'all') {
+    for (const emit of [0, 20]) {
+      const rows = await pg.evaluate((o) => window.runConserve(o), { N: 16384, seed: 1, emit, reports: [16, 400, 800, 1200] });
+      console.log(`conservation, radiation ${emit ? 'on' : 'off'}`);
+      for (const r of rows) console.log(JSON.stringify(r));
+    }
+  }
+  fs.writeFileSync(path.join(__dirname, 'matter-results.json'), JSON.stringify(out, null, 1));
+  await b.close(); srv.close();
+});
