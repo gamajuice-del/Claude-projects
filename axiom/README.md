@@ -16,7 +16,7 @@ python3 -m http.server 8000
 # open http://localhost:8000
 ```
 
-Choose how many particles to simulate. 262,144 suits a desktop graphics card; start with 131,072 on integrated graphics. The seed is in the URL (`#seed12345`).
+Choose how many particles to simulate. 262,144 suits a desktop graphics card; start with 131,072 on integrated graphics. The seed is in the URL (`#seed12345`). The default speed, Max, measures your graphics card and runs as many steps of the law as fit in each frame.
 
 ## The whole law
 
@@ -59,17 +59,37 @@ What did not happen in these runs:
 
 The full-size universe (262,144 particles or more) needs a real graphics card, and its performance there is untested.
 
+## Speed
+
+The law and the particle count are untouched. What changed is how the GPU does the work:
+
+* **Particles are kept in spatial order.** Every 8 steps the particle buffers are re-sorted into the order of the neighbour grid, and bond indices are remapped to match. Particles that interact then sit next to each other in memory. Each particle carries a permanent ID beside its type, so selection and inspection survive the re-sort.
+* **The far field is computed per grid cell, not per particle.** Gravity and light from everything beyond a particle's own neighbourhood are computed once for each occupied cell, as a value plus its gradient. A particle reads those and its 36 nearest cells instead of walking about 324 cells of the pyramid.
+* **Less fixed overhead.** The neighbour hash table is sized to the particle count, block sums are folded into the passes that read them, bucket counts are read without atomics, and light tallies are spread over 64 counters instead of one.
+* **The far field is refreshed every 8 steps** (0.24 time units), down from every 4. Gravity and light change far more slowly than that.
+* **Max speed** packs as many steps into each frame as the graphics card finishes in about 14 ms, and each frame goes to the GPU as one submission.
+
+Measured on a software GPU (SwiftShader), same seed, before → after:
+
+| Particles | Phase | ms per step |
+|---|---|---|
+| 32,768 | diffuse clouds | 210.8 → 54.1 (3.9×) |
+| 32,768 | after collapse | 228.7 → 66.5 (3.4×) |
+| 131,072 | diffuse clouds | 364.6 → 235.4 (1.5×) |
+
+Physics totals stayed equivalent: bonds, heat and type counts matched closely, and fusions varied only as much as two runs of a chaotic system do. The gain on a real graphics card is not measured; the spatial re-sort mostly helps memory behaviour, which matters more on real hardware than in the emulator. Run `node tools/bench.js` to time it yourself (`"profile":true` times each pass).
+
 ## Honest notes
 
 These are modelling choices made so a browser can run hundreds of thousands of particles. They apply to every particle everywhere; none is aimed at a particular outcome.
 
 * **Two dimensions.** Gravity falls off as 1/r² (like a 3D world seen edge-on). Light falls off as 1/r, which is what conserves energy in 2D.
-* **Gravity and light are summed through a grid pyramid**, like a Barnes–Hut tree: fine nearby, coarse far away. Within a few particle widths, gravity is smoothed.
+* **Gravity and light are summed through a grid pyramid**, like a Barnes–Hut tree: fine nearby, coarse far away. Within a few particle widths, gravity is smoothed. Beyond a particle's own neighbourhood, the field is a first-order expansion about its grid cell.
 * **Light is shaded and conserved.** A particle receives less light the more particles lie between it and the source. The total absorbed in a step is scaled so it never exceeds the total emitted. Without that cap, dense matter absorbed more light than existed and ran away.
 * **Particles that drift past the edge of the simulated region are lost.**
 * **Fusion is chancy.** A deep enough collision only fuses with a small chance per step. Without that, each fusion's energy (twice the barrier) set off its neighbours and whole clouds detonated at once.
 * **Nothing moves faster than light** (10 particle widths per unit time). This doubles as the speed that sets how hard light pushes.
-* **Instruments only read.** They copy the particles off the GPU every second or two and measure: clumps (connected dense regions), bonded structures (with a shape signature, so identical copies can be counted), heat, light and fusion. Their thresholds decide what gets a journal line, never what happens.
+* **Instruments only read.** They copy the particles off the GPU every second or two and measure: clumps (connected dense regions), bonded structures (with a shape signature, so identical copies can be counted), heat, light and fusion. Their thresholds decide what gets a journal line, never what happens. The GPU also writes the position of each fusion into a small log for them; nothing in the law reads it.
 
 ## Controls
 
@@ -79,7 +99,7 @@ These are modelling choices made so a browser can run hundreds of thousands of p
 | Wheel, Q E, pinch | Zoom from the whole universe to single particles |
 | Click a clump | Select and follow it; "Zoom in" takes you down to its surface |
 | Click a particle (zoomed in) | Inspect it and the structure it belongs to |
-| Space, 1 2 3 4 | Pause, or 2 / 8 / 24 / 64 steps of the law per frame |
+| Space, 1 2 3 4 | Pause, or 2 / 8 / 32 steps of the law per frame, or Max |
 | H, T, B | Heat lens, type lens, bonds on or off |
 | M | Back to the whole universe |
 
@@ -93,4 +113,5 @@ These are modelling choices made so a browser can run hundreds of thousands of p
 | `src/view.js` | Draws particles and bonds straight from the GPU buffers. |
 | `src/observe.js`, `src/observe-worker.js` | Instruments. Read-only. |
 | `src/game.js`, `index.html` | Camera, panels, journal. |
-| `tools/probe.html`, `tools/probe.js` | Headless runs that print what the instruments see. |
+| `tools/probe.html`, `tools/probe.js` | Headless runs that print what the instruments see (and can save screenshots). |
+| `tools/bench.html`, `tools/bench.js` | Timing and per-pass profiling. |

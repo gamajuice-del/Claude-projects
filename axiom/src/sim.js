@@ -7,12 +7,23 @@
 //   3. force pass: soft core, stickiness, bonds, gravity, then heat radiated and
 //      light absorbed, then motion
 //   4. resolve pass: two particles bond, or fuse, only if each chose the other
+//
+// Speed (none of this changes the law or the particle count):
+//   - the neighbour hash table is sized to the particle count
+//   - the far field is computed once per occupied grid cell as a value plus its
+//     gradient (a local Taylor expansion); each particle reads that and its 36
+//     nearest cells instead of walking ~324 cells of the pyramid
+//   - every REORDER steps, particle storage is re-sorted into spatial order (bond
+//     indices remapped to match) so neighbours sit next to each other in memory.
+//     Each particle carries a permanent id in the upper bits of its kind word.
 (function () {
   const A = globalThis.AXIOM;
   const L = A.laws;
 
   const NONE = 0xffffffff;
-  const FAR = 4;          // steps between far-field (gravity and light) rebuilds
+  const FAR = 8;          // steps between far-field (gravity and light) rebuilds
+  const REORDER = 8;      // steps between re-sorting particle storage into spatial order
+  const FRING = 2048;     // the last this-many fusion sites are kept for the instruments
   const G0 = 512;         // finest cells of the far-field pyramid, per side
   const PART_WORDS = 8;   // pos.xy vel.xy kind glow heat lum
 
@@ -35,6 +46,12 @@ const OFF_SORTED: u32 = ${OFF.sorted}u;
 const OFF_PROP: u32 = ${OFF.prop}u;
 const OFF_FPROP: u32 = ${OFF.fprop}u;
 const OFF_STEP: u32 = ${OFF.step}u;
+const OFF_CNT: u32 = ${OFF.cnt}u;
+const OFF_INV: u32 = ${OFF.inv}u;
+const OFF_CF: u32 = ${OFF.cf}u;
+const OFF_SPREAD: u32 = ${OFF.spread}u;
+const OFF_FRING: u32 = ${OFF.fring}u;
+const FRING: u32 = ${FRING}u;
 var<private> LOFF: array<u32, ${GLEVELS}> = array<u32, ${GLEVELS}>(${LOFF.map((v) => v + 'u').join(',')});
 const HALF: f32 = ${HALF.toFixed(1)};
 const DT: f32 = ${K.dt};
@@ -67,21 +84,29 @@ fn hashCell(c: vec2i) -> u32 { return ((u32(c.x) * 73856093u) ^ (u32(c.y) * 1934
 fn pcg(v: u32) -> u32 { let s = v * 747796405u + 2891336453u; let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }
 fn rand(i: u32, salt: u32) -> f32 { return f32(pcg(i ^ pcg(idx[OFF_STEP] * 2654435761u + salt))) / 4294967296.0; }
 fn massOf(k: u32) -> f32 { return T.types[k * 2u].x; }
+// the kind word: low 8 bits are the particle type (0 = gone), the rest a permanent id
+fn typ(k: u32) -> u32 { return k & 255u; }
+fn withType(k: u32, t: u32) -> u32 { return (k & 0xffffff00u) | t; }
+fn bucketStart(h: u32) -> u32 { return idx[h] + idx[OFF_BS + h / 512u]; }
 
 // ---- 1. sort into the neighbour grid ------------------------------------------
 @compute @workgroup_size(256)
 fn clearCounts(@builtin(global_invocation_id) g: vec3u) {
   if (g.x < NB) { atomicStore(&atom[g.x], 0u); }
+  if (g.x == 0u) { idx[OFF_STEP] = idx[OFF_STEP] + 1u; atomicStore(&atom[OFF_STATS + 16u], 0u); }
 }
 @compute @workgroup_size(256)
 fn countCells(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x; if (i >= N) { return; }
   let p = parts[i];
-  if (p.kind == 0u) { idx[OFF_CELL + i] = NONE; return; }
+  if (typ(p.kind) == 0u) { idx[OFF_CELL + i] = NONE; idx[OFF_RANK + i] = atomicAdd(&atom[OFF_STATS + 16u], 1u); return; }
   let h = hashCell(cellOf(p.pos));
   idx[OFF_CELL + i] = h;
   idx[OFF_RANK + i] = atomicAdd(&atom[h], 1u);
 }
+// light tallies are spread over 64 counters on separate cache lines, so that
+// thousands of particles adding at once do not queue on one memory word
+fn tally(i: u32, which: u32, v: u32) { if (v > 0u) { atomicAdd(&atom[OFF_SPREAD + (i & 63u) * 16u + which], v); } }
 var<workgroup> sh: array<u32, 256>;
 fn wgScan(t: u32, v: u32) -> u32 {
   sh[t] = v; workgroupBarrier();
@@ -95,6 +120,7 @@ fn wgScan(t: u32, v: u32) -> u32 {
 fn scanBlocks(@builtin(local_invocation_id) l: vec3u, @builtin(workgroup_id) w: vec3u) {
   let base = w.x * 512u + l.x * 2u;
   let a0 = atomicLoad(&atom[base]); let a1 = atomicLoad(&atom[base + 1u]);
+  idx[OFF_CNT + base] = a0; idx[OFF_CNT + base + 1u] = a1;
   let inc = wgScan(l.x, a0 + a1);
   let ex = inc - a0 - a1;
   idx[base] = ex; idx[base + 1u] = ex + a0;
@@ -111,15 +137,38 @@ fn scanSums(@builtin(local_invocation_id) l: vec3u) {
   var run = inc - s;
   for (var k = 0u; k < 4u; k++) { if (base + k < nbk) { idx[OFF_BS + base + k] = run; run = run + v[k]; } }
 }
-@compute @workgroup_size(256)
-fn addSums(@builtin(global_invocation_id) g: vec3u) {
-  if (g.x < NB) { idx[g.x] = idx[g.x] + idx[OFF_BS + g.x / 512u]; }
-}
+// every particle gets a slot in cell order; empty slots go after the living ones
 @compute @workgroup_size(256)
 fn scatter(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x; if (i >= N) { return; }
-  let h = idx[OFF_CELL + i]; if (h == NONE) { return; }
-  idx[OFF_SORTED + idx[h] + idx[OFF_RANK + i]] = i;
+  let h = idx[OFF_CELL + i];
+  if (h == NONE) {
+    let alive = bucketStart(NB - 1u) + idx[OFF_CNT + NB - 1u];
+    idx[OFF_SORTED + alive + idx[OFF_RANK + i]] = i;
+    return;
+  }
+  idx[OFF_SORTED + bucketStart(h) + idx[OFF_RANK + i]] = i;
+}
+// re-sort storage into the order of the last scatter (cell order), remapping bonds
+@compute @workgroup_size(256)
+fn reInv(@builtin(global_invocation_id) g: vec3u) {
+  let k = g.x; if (k >= N) { return; }
+  idx[OFF_INV + idx[OFF_SORTED + k]] = k;
+}
+fn remap(j: u32) -> u32 { if (j == NONE) { return NONE; } return idx[OFF_INV + j]; }
+@compute @workgroup_size(256)
+fn rePermute(@builtin(global_invocation_id) g: vec3u) {
+  let k = g.x; if (k >= N) { return; }
+  let src = idx[OFF_SORTED + k];
+  partsOut[k] = parts[src];
+  let b = bonds[src];
+  bondsOut[k] = vec4u(remap(b.x), remap(b.y), remap(b.z), remap(b.w));
+}
+@compute @workgroup_size(256)
+fn reCopy(@builtin(global_invocation_id) g: vec3u) {
+  let k = g.x; if (k >= N) { return; }
+  parts[k] = partsOut[k];
+  bonds[k] = bondsOut[k];
 }
 
 // ---- 2. the far field: mass and light summed into a pyramid ----------------------
@@ -129,17 +178,17 @@ fn gClear(@builtin(global_invocation_id) g: vec3u) {
 }
 fn gcellOf(p: vec2f) -> vec2i { return clamp(vec2i(floor((p + vec2f(HALF)) / GCELL)), vec2i(0), vec2i(i32(G0) - 1)); }
 @compute @workgroup_size(256)
-fn gDeposit(@builtin(global_invocation_id) g: vec3u) {
-  let i = g.x; if (i >= N) { return; }
+fn gDeposit(@builtin(global_invocation_id) g: vec3u) { tally(g.x, 0u, deposit(g.x)); }
+fn deposit(i: u32) -> u32 {
+  if (i >= N) { return 0u; }
   let p = parts[i];
-  if (p.kind == 0u) { far[i] = vec4f(0.0); return; }
+  if (typ(p.kind) == 0u) { far[i] = vec4f(0.0); return 0u; }
   let c = gcellOf(p.pos);
   let ci = (u32(c.y) * G0 + u32(c.x)) * 4u;
   let center = (vec2f(c) + 0.5) * GCELL - vec2f(HALF);
-  let m = massOf(p.kind);
+  let m = massOf(typ(p.kind));
   let d = p.pos - center;
   let lum = p.lum / (${FAR}.0 * DT);
-  atomicAdd(&atom[OFF_STATS + 13u], u32(min(p.lum * 1000.0, 1e7)));
   let li = i32(round(lum * 64.0));
   atomicAdd(&atom[OFF_GRID + ci], bitcast<u32>(i32(round(m * 256.0))));
   atomicAdd(&atom[OFF_GRID + ci + 1u], bitcast<u32>(i32(round(m * d.x * 256.0))));
@@ -147,6 +196,7 @@ fn gDeposit(@builtin(global_invocation_id) g: vec3u) {
   atomicAdd(&atom[OFF_GRID + ci + 3u], bitcast<u32>(li));
   parts[i].lum = 0.0;
   far[i] = vec4f(0.0, 0.0, 0.0, f32(li) / 64.0);
+  return u32(min(p.lum * 1000.0, 1e7));
 }
 @compute @workgroup_size(256)
 fn gConvert(@builtin(global_invocation_id) g: vec3u) {
@@ -174,40 +224,76 @@ fn gReduce(@builtin(global_invocation_id) g: vec3u) {
   if (m > 1e-6) { com = mc / m; }
   pyr[LOFF[RL] + c] = vec4f(m, com, lum);
 }
+// The far field of each occupied cell (all pyramid levels above the finest), expanded
+// about the cell centre as a value plus its gradient, so particles anywhere in the
+// cell get it by one linear step.
 @compute @workgroup_size(64)
-fn gField(@builtin(global_invocation_id) g: vec3u) {
-  let i = g.x; if (i >= N) { return; }
-  let p = parts[i];
-  if (p.kind == 0u) { return; }
-  let mi = massOf(p.kind);
-  let ownL = far[i].w;
-  var acc = vec2f(0.0); var fl = vec2f(0.0);
-  let x = p.pos + vec2f(HALF);
-  for (var l = GLEVELS - 2; l >= 0; l--) {
+fn gCellFar(@builtin(global_invocation_id) g: vec3u) {
+  let c = g.x; if (c >= G0 * G0) { return; }
+  let base = OFF_CF + c * 3u;
+  if (pyr[c].x <= 0.0) { return; }
+  let ci0 = vec2i(i32(c % G0), i32(c / G0));
+  let x0 = (vec2f(ci0) + 0.5) * GCELL - vec2f(HALF);
+  var gv = vec2f(0.0); var gt = vec3f(0.0); var fv = vec2f(0.0); var ft = vec3f(0.0);
+  for (var l = GLEVELS - 2; l >= 1; l--) {
     let res = i32(G0 >> u32(l));
-    let cs = GCELL * f32(1 << u32(l));
-    let ci = clamp(vec2i(floor(x / cs)), vec2i(0), vec2i(res - 1));
+    let ci = ci0 / vec2i(1 << u32(l));
     let pc = ci / 2;
     let lo = max(pc * 2 - 2, vec2i(0));
     let hi = min(pc * 2 + 3, vec2i(res - 1));
     for (var cy = lo.y; cy <= hi.y; cy++) {
       for (var cx = lo.x; cx <= hi.x; cx++) {
-        let near = abs(cx - ci.x) <= 1 && abs(cy - ci.y) <= 1;
-        if (near && l > 0) { continue; }
+        if (abs(cx - ci.x) <= 1 && abs(cy - ci.y) <= 1) { continue; }
         let cell = pyr[LOFF[l] + u32(cy * res + cx)];
-        var m = cell.x; var com = cell.yz; var lum = cell.w;
-        if (l == 0 && cx == ci.x && cy == ci.y) {
-          let m2 = m - mi;
-          if (m2 <= 1e-5) { continue; }
-          com = (com * m - p.pos * mi) / m2; m = m2; lum = max(lum - ownL, 0.0);
-        }
+        let m = cell.x; let lum = cell.w;
         if (m <= 0.0 && lum <= 0.0) { continue; }
-        let d = com - p.pos;
-        let r2 = dot(d, d) + SOFT2;
-        let inv = inverseSqrt(r2);
-        acc += GRAV * m * d * (inv * inv * inv);
-        fl -= lum * d * (inv * inv) * 0.15915494;
+        let d = cell.yz - x0;
+        let inv = inverseSqrt(dot(d, d) + SOFT2);
+        let inv2 = inv * inv; let inv3 = inv2 * inv; let inv5 = inv3 * inv2;
+        let gm = GRAV * m;
+        gv += gm * d * inv3;
+        gt += gm * vec3f(3.0 * d.x * d.x * inv5 - inv3, 3.0 * d.x * d.y * inv5, 3.0 * d.y * d.y * inv5 - inv3);
+        let k = lum * 0.15915494;
+        let inv4 = inv2 * inv2;
+        fv -= k * d * inv2;
+        ft += k * vec3f(inv2 - 2.0 * d.x * d.x * inv4, -2.0 * d.x * d.y * inv4, inv2 - 2.0 * d.y * d.y * inv4);
       }
+    }
+  }
+  pyr[base] = vec4f(gv, fv); pyr[base + 1u] = vec4f(gt, 0.0); pyr[base + 2u] = vec4f(ft, 0.0);
+}
+@compute @workgroup_size(64)
+fn gField(@builtin(global_invocation_id) g: vec3u) {
+  let i = g.x; if (i >= N) { return; }
+  let p = parts[i];
+  let ti = typ(p.kind);
+  if (ti == 0u) { return; }
+  let mi = massOf(ti);
+  let ownL = far[i].w;
+  let ci = gcellOf(p.pos);
+  let base = OFF_CF + (u32(ci.y) * G0 + u32(ci.x)) * 3u;
+  let a0 = pyr[base]; let tg = pyr[base + 1u]; let tf = pyr[base + 2u];
+  let dx = p.pos - ((vec2f(ci) + 0.5) * GCELL - vec2f(HALF));
+  var acc = a0.xy + vec2f(tg.x * dx.x + tg.y * dx.y, tg.y * dx.x + tg.z * dx.y);
+  var fl = a0.zw + vec2f(tf.x * dx.x + tf.y * dx.y, tf.y * dx.x + tf.z * dx.y);
+  // the finest level, directly: the 6x6 block around this particle
+  let pc = ci / 2;
+  let lo = max(pc * 2 - 2, vec2i(0));
+  let hi = min(pc * 2 + 3, vec2i(i32(G0) - 1));
+  for (var cy = lo.y; cy <= hi.y; cy++) {
+    for (var cx = lo.x; cx <= hi.x; cx++) {
+      let cell = pyr[u32(cy) * G0 + u32(cx)];
+      var m = cell.x; var com = cell.yz; var lum = cell.w;
+      if (cx == ci.x && cy == ci.y) {
+        let m2 = m - mi;
+        if (m2 <= 1e-5) { continue; }
+        com = (com * m - p.pos * mi) / m2; m = m2; lum = max(lum - ownL, 0.0);
+      }
+      if (m <= 0.0 && lum <= 0.0) { continue; }
+      let d = com - p.pos;
+      let inv = inverseSqrt(dot(d, d) + SOFT2);
+      acc += GRAV * m * d * (inv * inv * inv);
+      fl -= lum * d * (inv * inv) * 0.15915494;
     }
   }
   far[i] = vec4f(acc, fl);
@@ -215,15 +301,16 @@ fn gField(@builtin(global_invocation_id) g: vec3u) {
 
 // ---- 3. the force law -----------------------------------------------------------
 @compute @workgroup_size(64)
-fn force(@builtin(global_invocation_id) g: vec3u) {
-  let i = g.x; if (i >= N) { return; }
+fn force(@builtin(global_invocation_id) g: vec3u) { tally(g.x, 1u, forceOne(g.x)); }
+fn forceOne(i: u32) -> u32 {
+  if (i >= N) { return 0u; }
   let p = parts[i];
-  if (p.kind == 0u) {
+  let ti = typ(p.kind);
+  if (ti == 0u) {
     partsOut[i] = p; bondsOut[i] = vec4u(NONE);
     idx[OFF_PROP + i] = NONE; idx[OFF_FPROP + i] = NONE;
-    return;
+    return 0u;
   }
-  let ti = p.kind;
   let Ti0 = T.types[ti * 2u]; let Ti1 = T.types[ti * 2u + 1u];
   let mi = Ti0.x; let si = Ti0.y; let vali = u32(Ti0.z); let sti = Ti0.w; let absorbK = Ti1.x;
   var F = vec2f(0.0);
@@ -236,13 +323,14 @@ fn force(@builtin(global_invocation_id) g: vec3u) {
     let j = b[k];
     if (j == NONE) { continue; }
     let q = parts[j];
-    if (q.kind == 0u) { continue; }
+    let tq = typ(q.kind);
+    if (tq == 0u) { continue; }
     let bj = bonds[j];
     if (!(bj.x == i || bj.y == i || bj.z == i || bj.w == i)) { continue; }
     let d = q.pos - p.pos;
     let r = max(length(d), 1e-4);
-    let pr = T.pairs[ti * NT + q.kind];
-    let s = 0.5 * (si + T.types[q.kind * 2u].y);
+    let pr = T.pairs[ti * NT + tq];
+    let s = 0.5 * (si + T.types[tq * 2u].y);
     let w = sqrt(2.0 * pr.x / KBOND);
     if (pr.x <= 0.0 || r > s + w) { atomicAdd(&atom[OFF_STATS + 2u], 1u); continue; }
     F += KBOND * (r - s) * d / r;
@@ -264,8 +352,8 @@ fn force(@builtin(global_invocation_id) g: vec3u) {
     for (var dx = -1; dx <= 1; dx++) {
       let cc = c + vec2i(dx, dy);
       let h = hashCell(cc);
-      let start = idx[h];
-      let cnt = atomicLoad(&atom[h]);
+      let start = bucketStart(h);
+      let cnt = idx[OFF_CNT + h];
       for (var n = 0u; n < cnt; n++) {
         let j = idx[OFF_SORTED + start + n];
         if (j == i) { continue; }
@@ -275,7 +363,7 @@ fn force(@builtin(global_invocation_id) g: vec3u) {
         let r2 = dot(d, d);
         if (r2 > REACH * REACH) { continue; }
         let r = max(sqrt(r2), 1e-4);
-        let tj = q.kind;
+        let tj = typ(q.kind);
         let Tj0 = T.types[tj * 2u];
         let s = 0.5 * (si + Tj0.y);
         nAll += 1.0;
@@ -316,7 +404,6 @@ fn force(@builtin(global_invocation_id) g: vec3u) {
   // and light absorbed overall can never exceed light emitted (scale kept by lightBalance)
   let rawAbs = flen * absorbK * DT * exp(-1.5 * nFront);
   let absorbed = rawAbs * bitcast<f32>(idx[OFF_STEP + 1u]);
-  atomicAdd(&atom[OFF_STATS + 14u], u32(min(rawAbs * 1000.0, 1e6)));
   let Enew = max(Eth - emitted + absorbed, 0.0);
   if (Eth > 1e-9) { vth = vth * sqrt(Enew / Eth); }
   else { let a = rand(i, 7u) * 6.2831853; vth = vec2f(cos(a), sin(a)) * sqrt(2.0 * absorbed / mi); }
@@ -326,17 +413,18 @@ fn force(@builtin(global_invocation_id) g: vec3u) {
   let pos = p.pos + v * DT;
 
   var o: Part;
-  o.pos = pos; o.vel = v; o.kind = ti;
+  o.pos = pos; o.vel = v; o.kind = p.kind;
   o.glow = p.glow * 0.97 + (emitted / DT) * 0.03;
   o.heat = Enew; o.lum = p.lum + emitted;
   if (abs(pos.x) > HALF * 0.995 || abs(pos.y) > HALF * 0.995) {
-    o.kind = 0u; o.pos = vec2f(1e9); keep = vec4u(NONE); bestB = NONE; bestF = NONE;
+    o.kind = withType(p.kind, 0u); o.pos = vec2f(1e9); keep = vec4u(NONE); bestB = NONE; bestF = NONE;
     atomicAdd(&atom[OFF_STATS + 3u], 1u);
   }
   partsOut[i] = o;
   bondsOut[i] = keep;
   idx[OFF_PROP + i] = bestB;
   idx[OFF_FPROP + i] = bestF;
+  return u32(min(rawAbs * 1000.0, 1e6));
 }
 
 // ---- 4. agreements: a bond or a fusion happens only if both chose each other -------
@@ -345,24 +433,28 @@ fn resolve(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x; if (i >= N) { return; }
   var p = partsOut[i];
   var b = bondsOut[i];
-  if (p.kind != 0u) {
+  if (typ(p.kind) != 0u) {
     let fj = idx[OFF_FPROP + i];
     if (fj != NONE && idx[OFF_FPROP + fj] == i) {
       if (i < fj) {
         let q = partsOut[fj];
-        let pr = T.pairs[p.kind * NT + q.kind];
+        let pr = T.pairs[typ(p.kind) * NT + typ(q.kind)];
         let prod = u32(pr.z);
-        let mi = massOf(p.kind); let mj = massOf(q.kind); let mp = massOf(prod);
+        let mi = massOf(typ(p.kind)); let mj = massOf(typ(q.kind)); let mp = massOf(prod);
         var v = (p.vel * mi + q.vel * mj) / mp;
         let a = rand(i, 13u) * 6.2831853;
         v += vec2f(cos(a), sin(a)) * sqrt(2.0 * pr.w / mp);
         p.pos = (p.pos * mi + q.pos * mj) / (mi + mj);
-        p.vel = v; p.kind = prod; p.heat = p.heat + pr.w;
+        p.vel = v; p.kind = withType(p.kind, prod); p.heat = p.heat + pr.w;
         b = vec4u(NONE);
         atomicAdd(&atom[OFF_STATS + 0u], 1u);
         atomicAdd(&atom[OFF_STATS + 4u + prod], 1u);
+        // where it happened, for the instruments
+        let k = atomicAdd(&atom[OFF_STATS + 17u], 1u) % FRING;
+        atomicStore(&atom[OFF_FRING + k * 2u], bitcast<u32>(p.pos.x));
+        atomicStore(&atom[OFF_FRING + k * 2u + 1u], bitcast<u32>(p.pos.y));
       } else {
-        p.kind = 0u; p.pos = vec2f(1e9); p.vel = vec2f(0.0); b = vec4u(NONE);
+        p.kind = withType(p.kind, 0u); p.pos = vec2f(1e9); p.vel = vec2f(0.0); b = vec4u(NONE);
       }
     } else {
       let bj = idx[OFF_PROP + i];
@@ -379,19 +471,18 @@ fn resolve(@builtin(global_invocation_id) g: vec3u) {
   parts[i] = p;
   bonds[i] = b;
 }
-@compute @workgroup_size(1)
-fn tick() { idx[OFF_STEP] = idx[OFF_STEP] + 1u; }
 // once per far-field window: emitted light of the window that built the field vs
 // light the particles took in during the last window (before scaling)
 @compute @workgroup_size(1)
 fn lightBalance() {
-  let em = f32(atomicLoad(&atom[OFF_STATS + 13u]));
-  let ab = f32(atomicLoad(&atom[OFF_STATS + 14u]));
+  var em = 0.0; var ab = 0.0;
+  for (var k = 0u; k < 64u; k++) {
+    em += f32(atomicExchange(&atom[OFF_SPREAD + k * 16u], 0u));
+    ab += f32(atomicExchange(&atom[OFF_SPREAD + k * 16u + 1u], 0u));
+  }
   var sc = 1.0;
   if (ab > 0.0) { sc = clamp(em / ab, 0.0, 1.0); }
   idx[OFF_STEP + 1u] = bitcast<u32>(sc);
-  atomicStore(&atom[OFF_STATS + 13u], 0u);
-  atomicStore(&atom[OFF_STATS + 14u], 0u);
 }
 `;
   }
@@ -412,7 +503,9 @@ fn lightBalance() {
 
     constructor(device, N, seed) {
       this.device = device; this.N = N; this.seed = seed >>> 0;
-      this.NB = 1 << 19;
+      // hash buckets: the smallest power of two that is at least the particle count
+      let nb = 1 << 14; while (nb < N) nb <<= 1;
+      this.NB = Math.min(nb, 1 << 19);
       this.HALF = 2048;
       this.steps = 0;
     }
@@ -424,10 +517,12 @@ fn lightBalance() {
       for (let r = G0; r >= 1; r >>= 1) { LOFF.push(acc); acc += r * r; GLEVELS++; }
       const pyrCells = acc;
       const OFF = {};
-      OFF.stats = NB; OFF.grid = NB + 16;
+      OFF.stats = NB; OFF.spread = NB + 32; OFF.fring = OFF.spread + 64 * 16; OFF.grid = OFF.fring + FRING * 2;
+      OFF.cf = pyrCells;
       const atomWords = OFF.grid + G0 * G0 * 4;
       OFF.bs = NB; OFF.rank = NB + 1024; OFF.cell = OFF.rank + N; OFF.sorted = OFF.cell + N; OFF.prop = OFF.sorted + N; OFF.fprop = OFF.prop + N; OFF.step = OFF.fprop + N;
-      const idxWords = OFF.step + 4;
+      OFF.cnt = OFF.step + 4; OFF.inv = OFF.cnt + NB;
+      const idxWords = OFF.inv + N;
       this.OFF = OFF; this.GLEVELS = GLEVELS;
       const code = wgsl({ N, NB, HALF: this.HALF, GLEVELS, LOFF, OFF });
       const module = dev.createShaderModule({ code });
@@ -448,7 +543,7 @@ fn lightBalance() {
       this.far = mk(N * 16, S.STORAGE);
       this.atom = mk(atomWords * 4, S.STORAGE | S.COPY_SRC | S.COPY_DST);
       this.idx = mk(idxWords * 4, S.STORAGE | S.COPY_DST);
-      this.pyr = mk(pyrCells * 16, S.STORAGE);
+      this.pyr = mk((pyrCells + G0 * G0 * 3) * 16, S.STORAGE);
 
       const entries = [this.tables, this.parts, this.partsOut, this.bonds, this.bondsOut, this.far, this.atom, this.idx, this.pyr];
       this.layout = dev.createBindGroupLayout({
@@ -459,8 +554,9 @@ fn lightBalance() {
       const pipe = (entryPoint, constants) => dev.createComputePipeline({ layout: pl, compute: { module, entryPoint, constants } });
       this.P = {
         clearCounts: pipe('clearCounts'), countCells: pipe('countCells'), scanBlocks: pipe('scanBlocks'), scanSums: pipe('scanSums'),
-        addSums: pipe('addSums'), scatter: pipe('scatter'), gClear: pipe('gClear'), gDeposit: pipe('gDeposit'), gConvert: pipe('gConvert'),
-        gField: pipe('gField'), force: pipe('force'), resolve: pipe('resolve'), tick: pipe('tick'), lightBalance: pipe('lightBalance'),
+        scatter: pipe('scatter'), gClear: pipe('gClear'), gDeposit: pipe('gDeposit'), gConvert: pipe('gConvert'),
+        gCellFar: pipe('gCellFar'), gField: pipe('gField'), force: pipe('force'), resolve: pipe('resolve'), lightBalance: pipe('lightBalance'),
+        reInv: pipe('reInv'), rePermute: pipe('rePermute'), reCopy: pipe('reCopy'),
         gReduce: [],
       };
       for (let l = 1; l < GLEVELS; l++) this.P.gReduce.push(pipe('gReduce', { RL: l }));
@@ -473,7 +569,7 @@ fn lightBalance() {
       dev.queue.writeBuffer(this.parts, 0, state.parts);
       const b = new Uint32Array(this.N * 4).fill(NONE);
       dev.queue.writeBuffer(this.bonds, 0, b);
-      dev.queue.writeBuffer(this.atom, (this.NB) * 4, new Uint32Array(16));
+      dev.queue.writeBuffer(this.atom, (this.NB) * 4, new Uint32Array(32 + 64 * 16 + FRING * 2));
       dev.queue.writeBuffer(this.idx, (this.OFF.step) * 4, new Uint32Array([0, 0x3f800000]));
       this.steps = 0;
     }
@@ -486,23 +582,26 @@ fn lightBalance() {
       pass.setBindGroup(0, this.bind);
       const run = (p, x) => { pass.setPipeline(p); pass.dispatchWorkgroups(x); };
       for (let s = 0; s < n; s++) {
+        const far = this.steps % FAR === 0;
+        if (far && this.steps > 0 && this.steps % REORDER === 0) {
+          run(P.reInv, wg(N, 256)); run(P.rePermute, wg(N, 256)); run(P.reCopy, wg(N, 256));
+        }
         run(P.clearCounts, wg(NB, 256));
         run(P.countCells, wg(N, 256));
         run(P.scanBlocks, NB / 512);
         run(P.scanSums, 1);
-        run(P.addSums, wg(NB, 256));
         run(P.scatter, wg(N, 256));
-        if (this.steps % FAR === 0) {
+        if (far) {
           run(P.lightBalance, 1);
           run(P.gClear, wg(G0 * G0 * 4, 256));
           run(P.gDeposit, wg(N, 256));
           run(P.gConvert, wg(G0 * G0, 256));
           for (let l = 1; l < this.GLEVELS; l++) run(P.gReduce[l - 1], Math.max(1, wg((G0 >> l) * (G0 >> l), 256)));
+          run(P.gCellFar, wg(G0 * G0, 64));
           run(P.gField, wg(N, 64));
         }
         run(P.force, wg(N, 64));
         run(P.resolve, wg(N, 256));
-        run(P.tick, 1);
         this.steps++;
       }
       pass.end();
@@ -520,23 +619,26 @@ fn lightBalance() {
       if (!this.stage.parts) {
         this.stage.parts = dev.createBuffer({ size: N * 32, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
         this.stage.bonds = dev.createBuffer({ size: N * 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-        this.stage.stats = dev.createBuffer({ size: 64, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+        this.stage.stats = dev.createBuffer({ size: 128, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+        this.stage.ring = dev.createBuffer({ size: FRING * 8, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
       }
       const st = this.stage;
       const enc = dev.createCommandEncoder();
       enc.copyBufferToBuffer(this.parts, 0, st.parts, 0, N * 32);
       enc.copyBufferToBuffer(this.bonds, 0, st.bonds, 0, N * 16);
-      enc.copyBufferToBuffer(this.atom, this.NB * 4, st.stats, 0, 64);
+      enc.copyBufferToBuffer(this.atom, this.NB * 4, st.stats, 0, 128);
+      enc.copyBufferToBuffer(this.atom, this.OFF.fring * 4, st.ring, 0, FRING * 8);
       dev.queue.submit([enc.finish()]);
-      await Promise.all([st.parts.mapAsync(GPUMapMode.READ), st.bonds.mapAsync(GPUMapMode.READ), st.stats.mapAsync(GPUMapMode.READ)]);
+      await Promise.all([st.parts.mapAsync(GPUMapMode.READ), st.bonds.mapAsync(GPUMapMode.READ), st.stats.mapAsync(GPUMapMode.READ), st.ring.mapAsync(GPUMapMode.READ)]);
       const parts = st.parts.getMappedRange().slice(0);
       const bonds = st.bonds.getMappedRange().slice(0);
       const stats = new Uint32Array(st.stats.getMappedRange().slice(0));
-      st.parts.unmap(); st.bonds.unmap(); st.stats.unmap();
-      return { parts, bonds, stats, steps: this.steps };
+      const ring = new Float32Array(st.ring.getMappedRange().slice(0));
+      st.parts.unmap(); st.bonds.unmap(); st.stats.unmap(); st.ring.unmap();
+      return { parts, bonds, stats, ring, steps: this.steps };
     }
   }
 
   A.Sim = Sim;
-  A.SIM = { NONE, FAR, G0, PART_WORDS };
+  A.SIM = { NONE, FAR, G0, PART_WORDS, REORDER, FRING };
 })();

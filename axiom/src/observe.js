@@ -26,7 +26,7 @@
     const cellOf = new Int32Array(N).fill(-1);
     const cells = new Map();
     for (let i = 0; i < N; i++) {
-      const k = u[i * 8 + 4]; if (!k) continue;
+      const k = u[i * 8 + 4] & 255; if (!k) continue;
       alive++; typeCounts[k]++; heatSum += f[i * 8 + 6]; glowSum += f[i * 8 + 5];
       const cx = Math.floor(f[i * 8] / CS), cy = Math.floor(f[i * 8 + 1] / CS);
       const key = (cx + 32768) * 65536 + (cy + 32768);
@@ -59,7 +59,7 @@
       if (g.length < 25) continue;
       const b = { n: g.length, mass: 0, x: 0, y: 0, vx: 0, vy: 0, comp: new Array(TYPES.length).fill(0), heat: 0, lum: 0, bonded: 0, idx: bodies.length };
       for (const i of g) {
-        const k = u[i * 8 + 4], m = mass[k];
+        const k = u[i * 8 + 4] & 255, m = mass[k];
         b.mass += m; b.x += f[i * 8] * m; b.y += f[i * 8 + 1] * m; b.vx += f[i * 8 + 2] * m; b.vy += f[i * 8 + 3] * m;
         b.comp[k]++; b.heat += f[i * 8 + 6]; b.lum += f[i * 8 + 5];
         if (B[i * 4] !== NONE) b.bonded++;
@@ -83,17 +83,17 @@
     let bondCount = 0;
     const mutual = (i, j) => { for (let k = 0; k < 4; k++) if (B[j * 4 + k] === i) return true; return false; };
     for (let i = 0; i < N; i++) {
-      if (!u[i * 8 + 4]) continue;
+      if (!(u[i * 8 + 4] & 255)) continue;
       for (let k = 0; k < 4; k++) {
         const j = B[i * 4 + k];
-        if (j === NONE || j <= i || j >= N || !u[j * 8 + 4] || !mutual(i, j)) continue;
+        if (j === NONE || j <= i || j >= N || !(u[j * 8 + 4] & 255) || !mutual(i, j)) continue;
         bondCount++;
         const a = uf(i), b = uf(j); if (a !== b) up[a] = b;
       }
     }
     const comps = new Map();
     for (let i = 0; i < N; i++) {
-      if (!u[i * 8 + 4] || B[i * 4] === NONE) continue;
+      if (!(u[i * 8 + 4] & 255) || B[i * 4] === NONE) continue;
       const root = uf(i);
       let c = comps.get(root); if (!c) comps.set(root, (c = []));
       c.push(i);
@@ -104,8 +104,8 @@
     for (const members of comps.values()) {
       if (members.length < 2) continue;
       const counts = new Array(TYPES.length).fill(0);
-      for (const i of members) counts[u[i * 8 + 4]]++;
-      let label = new Map(members.map((i) => [i, String(u[i * 8 + 4])]));
+      for (const i of members) counts[u[i * 8 + 4] & 255]++;
+      let label = new Map(members.map((i) => [i, String(u[i * 8 + 4] & 255)]));
       for (let round = 0; round < 2; round++) {
         const next = new Map();
         for (const i of members) {

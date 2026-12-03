@@ -31,10 +31,11 @@ const OFF = vec4f(9.0, 9.0, 0.0, 1.0);
 @vertex fn vsPart(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
   var o: VO;
   let p = parts[ii];
-  if (p.kind == 0u) { o.pos = OFF; return o; }
+  let pk = p.kind & 255u;
+  if (pk == 0u) { o.pos = OFF; return o; }
   var corners = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0), vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0));
   let c = corners[vi];
-  let ct = cam.colors[p.kind];
+  let ct = cam.colors[pk];
   let trueR = 0.5 * ct.w * cam.zoom;
   var r = max(trueR, cam.minPx);
   let shine = clamp(p.glow * 0.08, 0.0, 6.0);
@@ -49,7 +50,7 @@ const OFF = vec4f(9.0, 9.0, 0.0, 1.0);
     col = incandescent(p.heat);
     a = 0.05 * min(shine, 2.0) * cam.bright;
   }
-  if (ii == cam.sel) { r = max(r * 2.2, 7.0); col = vec3f(1.0, 0.85, 0.5); a = 1.0; }
+  if ((p.kind >> 8u) == cam.sel) { r = max(r * 2.2, 7.0); col = vec3f(1.0, 0.85, 0.5); a = 1.0; }
   o.pos = vec4f(((p.pos - cam.center) * cam.zoom + c * r) * cam.px2clip, 0.0, 1.0);
   o.uv = c;
   o.col = vec4f(col * a, a);
@@ -67,7 +68,7 @@ const OFF = vec4f(9.0, 9.0, 0.0, 1.0);
   let j = bonds[i][ii % 4u];
   if (j == 0xffffffffu || j <= i) { o.pos = OFF; return o; }
   let a = parts[i]; let b = parts[j];
-  if (a.kind == 0u || b.kind == 0u) { o.pos = OFF; return o; }
+  if ((a.kind & 255u) == 0u || (b.kind & 255u) == 0u) { o.pos = OFF; return o; }
   let pa = (a.pos - cam.center) * cam.zoom;
   let pb = (b.pos - cam.center) * cam.zoom;
   let dv = pb - pa;
@@ -152,7 +153,7 @@ const OFF = vec4f(9.0, 9.0, 0.0, 1.0);
       if (!this.bind2) this.bind2 = this.sim.device.createBindGroup({ layout: this.layout, entries: [
         { binding: 0, resource: { buffer: this.ubuf2 } }, { binding: 1, resource: { buffer: this.sim.parts } }, { binding: 2, resource: { buffer: this.sim.bonds } }] });
       this.sim.device.queue.writeBuffer(this.ubuf2, 0, this.u);
-      const view = this.ctx.getCurrentTexture().createView();
+      const view = this.ctx.getCurrentTexture().createView(); // same texture as the matter pass this frame
       const pass = enc.beginRenderPass({ colorAttachments: [{ view, loadOp: 'load', storeOp: 'store' }] });
       pass.setBindGroup(0, this.bind2);
       pass.setPipeline(this.pAdd);

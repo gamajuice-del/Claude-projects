@@ -26,7 +26,7 @@
   const G = {
     sim: null, view: null, worker: null, seed: 0, running: false, paused: false,
     cam: { x: 0, y: 0, zoom: 0.2, mode: 0, sel: -1, bonds: true },
-    speed: 8, stepsPerSec: 0, inflight: 0, frameMs: 16,
+    speed: -1, maxSteps: 16, stepsPerSec: 0, inflight: 0, frameMs: 16,
     a: null, aAt: 0, aSteps: 0, reading: false, lastRead: 0,
     names: new Map(), selBody: -1, follow: false, picked: null,
     journal: [], seen: new Set(), shining: new Set(), structSeen: new Map(), stats0: null,
@@ -72,17 +72,22 @@
     moveCamera(dt);
     const dev = G.sim.device;
     if (G.inflight < 2) {
+      // one submission per frame: the steps of the law, then the particles, then their glow
       const enc = dev.createCommandEncoder();
-      const n = G.paused ? 0 : G.speed;
+      const n = G.paused ? 0 : G.speed < 0 ? Math.round(G.maxSteps) : G.speed;
       if (n) { G.sim.encode(enc, n); stepAcc += n; }
       G.view.encode(enc, G.cam, W, H);
+      G.view.encodeHalo(enc, G.cam, W, H);
       dev.queue.submit([enc.finish()]);
-      const enc2 = dev.createCommandEncoder();
-      G.view.encodeHalo(enc2, G.cam, W, H);
-      dev.queue.submit([enc2.finish()]);
       G.inflight++;
       const t0 = performance.now();
-      dev.queue.onSubmittedWorkDone().then(() => { G.inflight--; G.frameMs = G.frameMs * 0.9 + (performance.now() - t0) * 0.1; });
+      dev.queue.onSubmittedWorkDone().then(() => {
+        G.inflight--;
+        const ms = performance.now() - t0;
+        G.frameMs = G.frameMs * 0.9 + ms * 0.1;
+        // Max speed: fit as many steps as the GPU can do in about 14 ms a frame
+        if (G.speed < 0 && n) G.maxSteps = Math.max(4, Math.min(1024, G.maxSteps * (ms < 12 ? 1.12 : ms > 20 ? 0.85 : 1)));
+      });
     }
     if (now - stepWindow > 1000) { G.stepsPerSec = (stepAcc * 1000) / (now - stepWindow); stepAcc = 0; stepWindow = now; }
     if (!G.reading && now - G.lastRead > 1500) readNow();
@@ -95,7 +100,7 @@
     G.reading = true; G.lastRead = performance.now();
     try {
       const snap = await G.sim.read();
-      G.worker.postMessage({ type: 'snapshot', parts: snap.parts, bonds: snap.bonds, stats: snap.stats, steps: snap.steps, N: G.sim.N }, [snap.parts, snap.bonds]);
+      G.worker.postMessage({ type: 'snapshot', parts: snap.parts, bonds: snap.bonds, stats: snap.stats, ring: snap.ring, steps: snap.steps, N: G.sim.N }, [snap.parts, snap.bonds]);
     } catch (e) { G.reading = false; }
   }
 
@@ -108,10 +113,10 @@
       if (!G.stats0) G.stats0 = m.a.stats.slice();
       instruments(prev, m.a);
       renderPanel(); renderSurvey();
-      if (G.picked) G.worker.postMessage({ type: 'inspect', index: G.picked.index });
+      if (G.picked) G.worker.postMessage({ type: 'inspect', id: G.picked.id });
     } else if (m.type === 'pick' || m.type === 'inspect') {
       G.picked = m.info;
-      G.cam.sel = m.info ? m.info.index : -1;
+      G.cam.sel = m.info ? m.info.id : -1;
       renderPanel();
     }
   }
@@ -122,15 +127,13 @@
     const once = (key, text, kind) => { if (G.seen.has(key)) return; G.seen.add(key); log(text, kind); };
     if (st[0] > 0) once('fusion', 'Somewhere dense enough, particles have collided hard enough to fuse. Matter is turning into light.', 'star');
     for (let z = 3; z < T.length; z++) if (st[4 + z] > 0) once('forged' + z, `The first ${T[z].name} (${T[z].sym}) has been forged by fusion.`, 'star');
-    const before = new Map(prev ? prev.bodies.map((b) => [b.id, b]) : []);
     for (const b of a.bodies) {
       const nm = bodyName(b.id);
       const dense = b.n / (Math.PI * b.r * b.r) > 0.35;
       if (prev && dense && b.n >= 300) once('body' + b.id, `A dense clump of ${fmt(b.n)} particles has formed: ${nm}.`, 'cosmos');
-      // fusing: measured as heavier types growing while the lightest shrinks
-      const p = before.get(b.id);
-      b.fusing = !!(p && b.comp[2] - p.comp[2] >= 3 && b.comp[1] < p.comp[1]);
-      if (b.fusing) once('fusing' + b.id, `${nm} is fusing: its Nobilon is growing as its Aether is used up.`, 'star');
+      // fusing: fusion sites logged by the GPU since the last reading that fall inside this clump
+      b.fusing = (b.fusions || 0) >= 3;
+      if (b.fusing) once('fusing' + b.id, `${nm} is fusing: ${b.fusions} fusions inside it since the last reading.`, 'star');
       if (b.n >= 300 && b.lum > 300 && !G.shining.has(b.id)) { G.shining.add(b.id); log(`${nm} is shining.`, 'star'); }
       if (G.shining.has(b.id) && b.lum < 80) { G.shining.delete(b.id); log(`${nm} has gone dark.`, 'star'); }
     }
@@ -220,8 +223,8 @@
     if ([' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) e.preventDefault();
     if (G.keys.has(k)) return;
     G.keys.add(k);
-    if (k === ' ') setSpeed(G.paused ? G.speedWas || 8 : 0);
-    if (k === '1') setSpeed(2); if (k === '2') setSpeed(8); if (k === '3') setSpeed(24); if (k === '4') setSpeed(64);
+    if (k === ' ') setSpeed(G.paused ? G.speedWas || -1 : 0);
+    if (k === '1') setSpeed(2); if (k === '2') setSpeed(8); if (k === '3') setSpeed(32); if (k === '4') setSpeed(-1);
     if (k === 'f' && G.selBody >= 0) { G.follow = !G.follow; renderPanel(); }
     if (k === 'b') { G.cam.bonds = !G.cam.bonds; }
     if (k === 'h') setLens(G.cam.mode === 1 ? 0 : 1);
@@ -274,7 +277,7 @@
   canvas.addEventListener('touchend', (e) => { for (const t of e.changedTouches) touches.delete(t.identifier); }, { passive: true });
 
   function setSpeed(n) {
-    if (n === 0) { G.speedWas = G.speed || 8; G.paused = true; }
+    if (n === 0) { G.speedWas = G.speed || -1; G.paused = true; }
     else { G.paused = false; G.speed = n; }
     document.querySelectorAll('[data-speed]').forEach((b) => b.setAttribute('aria-pressed', String(G.paused ? +b.dataset.speed === 0 : +b.dataset.speed === G.speed)));
   }
@@ -349,7 +352,7 @@
         <p class="sub">${shining ? 'Shining' : 'Dark'}${b.fusing ? ' · fusing' : ''} · ${fmt(b.n)} particles · radius ${fmt(b.r)}</p>
         ${compBars(b.comp, b.n)}
         <dl class="kv"><dt>Heat</dt><dd>${b.heat.toFixed(3)} core · ${b.surfaceHeat.toFixed(3)} outer</dd>
-        <dt>Light out</dt><dd>${fmt(b.lum, 1)}</dd><dt>Bonded</dt><dd>${Math.round((100 * b.bonded) / b.n)}% of particles</dd>
+        <dt>Light out</dt><dd>${fmt(b.lum, 1)}</dd><dt>Fusions</dt><dd>${fmt(b.fusions || 0)} since last reading</dd><dt>Bonded</dt><dd>${Math.round((100 * b.bonded) / b.n)}% of particles</dd>
         <dt>Structures</dt><dd>${fmt(b.distinct)} distinct kinds</dd></dl>
         ${structs(b.structures)}
         <p class="row"><button id="p-follow" aria-pressed="${G.follow}">${G.follow ? 'Following' : 'Follow'}</button><button id="p-zoom">Zoom in</button></p>`;
@@ -385,6 +388,7 @@
     const now = performance.now(); if (now - topAt < 300) return; topAt = now;
     $('age').textContent = fmt(simTime());
     $('rate').textContent = `${fmt(G.stepsPerSec)} steps/s`;
+    document.querySelectorAll('[data-speed]').forEach((b) => b.setAttribute('aria-pressed', String(G.paused ? +b.dataset.speed === 0 : +b.dataset.speed === G.speed)));
   }
 
   // ---- title screen --------------------------------------------------------------------------

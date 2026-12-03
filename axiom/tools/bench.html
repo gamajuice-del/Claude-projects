@@ -1,0 +1,52 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>bench</title></head><body>
+<script src="../src/laws.js"></script><script src="../src/genesis.js"></script><script src="../src/sim.js"></script><script src="../src/observe.js"></script>
+<script>
+// Time the law: ms per step in a diffuse phase and after collapse, plus physics totals.
+window.runBench = async (o) => {
+  const sim = await AXIOM.Sim.create(o.N, o.seed);
+  sim.upload(AXIOM.genesis({ N: o.N, seed: o.seed, half: sim.HALF, clouds: o.clouds, spread: o.spread }));
+  const done = () => sim.device.queue.onSubmittedWorkDone();
+  const time = async (steps) => { await done(); const t = performance.now(); for (let s = 0; s < steps; s += o.batch) { sim.step(o.batch); await done(); } return (performance.now() - t) / steps; };
+  const out = {};
+  sim.step(o.batch); await done();
+  out.early = await time(o.measure);
+  for (let s = 0; s < o.warm; s += o.batch) { sim.step(o.batch); await done(); }
+  out.late = await time(o.measure);
+  const snap = await sim.read(); snap.N = o.N;
+  const a = AXIOM.observe.analyze(snap, AXIOM.laws.TYPES);
+  out.steps = sim.steps; out.alive = a.alive; out.fusions = snap.stats[0]; out.bonds = a.bonds; out.bodies = a.bodies.length;
+  out.biggest = a.bodies[0] ? a.bodies[0].n : 0; out.heat = +a.meanHeat.toFixed(3); out.types = a.typeCounts.slice(1).join(',');
+  return out;
+};
+
+// time each pass of the law on its own (repeated) to see where a step goes
+window.runProfile = async (o) => {
+  const sim = await AXIOM.Sim.create(o.N, o.seed);
+  sim.upload(AXIOM.genesis({ N: o.N, seed: o.seed, half: sim.HALF, clouds: o.clouds, spread: o.spread }));
+  const done = () => sim.device.queue.onSubmittedWorkDone();
+  for (let s = 0; s < o.warm; s += 8) { sim.step(8); await done(); }
+  const P = sim.P, N = o.N, NB = sim.NB, G0 = AXIOM.SIM.G0, wg = (x, k) => Math.ceil(x / k);
+  const groups = {
+    grid: [[P.clearCounts, wg(NB, 256)], [P.countCells, wg(N, 256)], [P.scanBlocks, NB / 512], [P.scanSums, 1], [P.scatter, wg(N, 256)]],
+    farBuild: [[P.gClear, wg(G0 * G0 * 4, 256)], [P.gDeposit, wg(N, 256)], [P.gConvert, wg(G0 * G0, 256)], ...P.gReduce.map((p, l) => [p, Math.max(1, wg((G0 >> (l + 1)) * (G0 >> (l + 1)), 256))])],
+    gCellFar: [[P.gCellFar, wg(G0 * G0, 64)]],
+    gField: [[P.gField, wg(N, 64)]],
+    force: [[P.force, wg(N, 64)]],
+    resolve: [[P.resolve, wg(N, 256)]],
+    reorder: [[P.reInv, wg(N, 256)], [P.rePermute, wg(N, 256)], [P.reCopy, wg(N, 256)]],
+  };
+  const out = {};
+  for (const [name, list] of Object.entries(groups)) {
+    if (!list[0][0]) continue;
+    await done();
+    const t = performance.now();
+    for (let r = 0; r < o.reps; r++) {
+      const enc = sim.device.createCommandEncoder(); const pass = enc.beginComputePass(); pass.setBindGroup(0, sim.bind);
+      for (const [pp, x] of list) { pass.setPipeline(pp); pass.dispatchWorkgroups(x); }
+      pass.end(); sim.device.queue.submit([enc.finish()]); await done();
+    }
+    out[name] = +((performance.now() - t) / o.reps).toFixed(1);
+  }
+  return out;
+};
+</script></body></html>

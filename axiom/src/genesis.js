@@ -89,12 +89,12 @@
         f[o] = c.x + p.x; f[o + 1] = c.y + p.y;
         f[o + 2] = tx * v * dir + r.gauss() * v * turb;
         f[o + 3] = ty * v * dir + r.gauss() * v * turb;
-        u[o + 4] = p.t; f[o + 5] = 0; f[o + 6] = 0; f[o + 7] = 0;
+        u[o + 4] = p.t | (n << 8); f[o + 5] = 0; f[o + 6] = 0; f[o + 7] = 0;
         n++;
       }
     }
-    // remaining slots stay empty (kind 0), far outside
-    for (let k = n; k < N; k++) { const o = k * 8; f[o] = 1e9; f[o + 1] = 1e9; u[o + 4] = 0; }
+    // remaining slots stay empty (type 0), far outside. The kind word is type | (permanent id << 8).
+    for (let k = n; k < N; k++) { const o = k * 8; f[o] = 1e9; f[o + 1] = 1e9; u[o + 4] = k << 8; }
     return { parts: buf, count: n, clouds: centers.length };
   };
 })();
