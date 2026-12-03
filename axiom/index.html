@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AXIOM</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Exo+2:wght@300;400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: an observatory instrument for a universe nobody designed: quiet, exact, a little awed.
+   IDEA: a ship's science console laid over the live simulation, like annotations on a star chart.
+   PICTURE: the simulation itself fills the screen: clouds collapsing, stars, worlds, a cross-section of ground, sea and sky.
+   COLOUR and TYPE: deep space ink #04060c with cold starlight text #dfe8ff, amber #ffd28a for stars and targets, a single biosignature green #7dffb2 for life. Exo 2 for the console, JetBrains Mono only for polymer sequences.
+   LAYOUT: full-bleed canvas; a thin top bar, a right-hand instrument panel, the journal at bottom left, prompts centred low. */
+:root{color-scheme:dark;--bg:#04060c;--ink:#dfe8ff;--mute:#8d9cbc;--line:rgba(150,175,230,.18);--glass:rgba(8,13,26,.78);--amber:#ffd28a;--life:#7dffb2;--accent:#8fb4ff}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:15px/1.5 "Exo 2",system-ui,sans-serif;overflow:hidden}
+canvas#view{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:crosshair;touch-action:none}
+button{font:inherit;color:inherit;background:rgba(20,30,55,.7);border:1px solid var(--line);border-radius:8px;padding:6px 11px;min-height:36px;cursor:pointer}
+button:hover{border-color:rgba(160,190,255,.45)}
+button:focus-visible,input:focus-visible,li:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button[aria-pressed=true]{background:rgba(143,180,255,.22);border-color:rgba(143,180,255,.6)}
+code{font:12px/1.35 "JetBrains Mono",ui-monospace,monospace;overflow-wrap:anywhere;letter-spacing:.02em}
+.muted{color:var(--mute)}.small{font-size:13px}
+[hidden]{display:none!important}
+
+/* top bar */
+#top{position:fixed;top:0;left:0;right:0;display:flex;align-items:center;gap:14px;padding:10px 14px;background:linear-gradient(180deg,rgba(4,6,12,.92),rgba(4,6,12,0));z-index:5;flex-wrap:wrap}
+.mark{font-weight:800;font-size:20px;letter-spacing:.32em}
+.clock{display:flex;gap:10px;align-items:baseline;color:var(--mute);font-size:14px}
+.clock b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+.grp{display:flex;gap:4px;align-items:center}
+.grp button{min-width:44px;padding:6px 8px}
+.spacer{flex:1}
+body:not([data-mode=surface]) .lens{display:none}
+
+/* instrument panel */
+#side{position:fixed;top:64px;right:14px;width:340px;max-height:calc(100% - 84px);display:flex;flex-direction:column;gap:10px;z-index:4}
+.card{background:var(--glass);border:1px solid var(--line);border-radius:12px;padding:14px 16px;backdrop-filter:blur(6px);overflow:auto}
+.card h2{margin:0 0 2px;font-size:22px;line-height:1.1;font-weight:600}
+.card p{margin:6px 0}
+.sub{color:var(--mute);font-size:13px}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;margin:10px 0 0;font-size:14px}
+.kv dt{color:var(--mute)}.kv dd{margin:0}
+.lin{margin-top:10px}.ln{display:grid;grid-template-columns:42px minmax(0,1fr);gap:6px;align-items:baseline;margin-top:3px}.ln b{text-align:right;font-variant-numeric:tabular-nums}.ln code,.strand code{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:clip}
+.bars{margin-top:10px;display:grid;gap:3px}
+.bar{display:grid;grid-template-columns:28px minmax(0,1fr) 46px;gap:8px;align-items:center;font-size:13px}
+.bs{font-weight:600;color:var(--c)}
+.bt{height:6px;background:rgba(255,255,255,.06);border-radius:3px;overflow:hidden}.bt i{display:block;height:100%;background:linear-gradient(90deg,#8fb4ff,#cfe0ff)}
+.bv{text-align:right;color:var(--mute);font-variant-numeric:tabular-nums}
+.prog{height:6px;background:rgba(255,255,255,.07);border-radius:3px;overflow:hidden;margin:12px 0 4px}.prog i{display:block;height:100%;background:var(--amber)}
+#inspect .ih{font-size:16px}
+.strand{display:flex;justify-content:space-between;gap:8px;align-items:baseline;margin-top:6px;padding:4px 6px;border-radius:6px;background:rgba(255,255,255,.04)}
+.strand span{font-size:12px;color:var(--mute);white-space:nowrap}
+.strand.many{background:rgba(125,255,178,.1)}.strand.many span{color:var(--life)}
+
+/* survey */
+#survey table{width:100%;border-collapse:collapse;font-size:13px}
+#survey th{font-weight:400;color:var(--mute);text-align:right;padding:2px 4px}
+#survey th:first-child,#survey td:first-child{text-align:left}
+#survey td{padding:5px 4px;border-top:1px solid rgba(150,175,230,.1);text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+#survey tr[data-id]{cursor:pointer}#survey tr[data-id]:hover td{background:rgba(143,180,255,.08)}
+#survey .alive{color:var(--life)}
+
+/* journal */
+#journal{position:fixed;left:14px;bottom:14px;width:min(460px,calc(100% - 28px));max-height:34vh;display:flex;flex-direction:column;z-index:4}
+#journal.closed{display:none}
+#journal h3{margin:0 0 6px;font-size:14px;font-weight:600;color:var(--mute)}
+#journal-list{list-style:none;margin:0;padding:0;overflow:auto;font-size:13.5px}
+#journal-list li{display:grid;grid-template-columns:62px minmax(0,1fr);gap:10px;padding:4px 0;border-top:1px solid rgba(150,175,230,.08);cursor:default}
+#journal-list li[tabindex]{cursor:pointer}
+.j-t{color:var(--mute);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+.j-star .j-x{color:var(--amber)}
+.j-world .j-x{color:#cfe0ff}
+.j-impact .j-x{color:#ffb09a}
+
+#prompt{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);padding:8px 14px;border-radius:999px;background:var(--glass);border:1px solid var(--line);font-size:14px;z-index:4;white-space:nowrap;max-width:calc(100% - 28px);overflow:hidden;text-overflow:ellipsis}
+.toast{position:fixed;left:50%;top:74px;transform:translate(-50%,-10px);opacity:0;transition:opacity .25s,transform .25s;padding:9px 16px;border-radius:10px;background:var(--glass);border:1px solid var(--line);z-index:6;max-width:min(640px,calc(100% - 28px));text-align:center;pointer-events:none}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+.toast.life{border-color:rgba(125,255,178,.6);color:var(--life)}
+
+/* title */
+#title{position:fixed;inset:0;z-index:10;display:grid;place-items:center;padding:24px;background:
+  radial-gradient(1200px 600px at 70% 30%,rgba(90,120,220,.18),transparent 60%),
+  radial-gradient(700px 500px at 20% 80%,rgba(255,190,120,.10),transparent 60%),var(--bg);overflow:auto}
+.ttl{max-width:760px;width:100%}
+.ttl h1{font-size:clamp(54px,11vw,112px);line-height:1;margin:0;font-weight:800;letter-spacing:.28em}
+.tag{font-size:clamp(18px,2.4vw,24px);font-weight:300;margin:14px 0 22px;text-wrap:balance}
+.ttl p{max-width:64ch;color:#c6d3f0}
+.start{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:22px 0}
+.start label{color:var(--mute)}
+.start input{font:16px "JetBrains Mono",monospace;background:rgba(10,16,32,.8);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:9px 12px;width:150px;min-height:44px}
+#begin{background:var(--amber);color:#1a1405;border-color:var(--amber);font-weight:600;padding:10px 22px;min-height:44px}
+.laws{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin-top:8px}
+.laws div{border-top:1px solid var(--line);padding-top:10px;font-size:14px;color:#c6d3f0}
+.laws b{display:block;color:var(--ink);margin-bottom:4px}
+.atoms{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.atoms span{font-size:12px;padding:2px 7px;border-radius:999px;border:1px solid var(--line)}
+
+/* help */
+#help{position:fixed;inset:0;z-index:9;background:rgba(2,4,10,.72);display:grid;place-items:center;padding:20px}
+#help .card{max-width:760px;width:100%;max-height:calc(100% - 40px)}
+#help table{width:100%;border-collapse:collapse;font-size:14px;margin:8px 0 14px}
+#help td{padding:4px 8px;border-top:1px solid rgba(150,175,230,.1);vertical-align:top}
+#help td:first-child{white-space:nowrap;color:var(--amber);width:150px}
+#help h3{margin:14px 0 4px;font-size:15px}
+
+@media (max-width:1360px){#counts{display:none}}
+/* touch controls */
+#touch{position:fixed;left:50%;transform:translateX(-50%);bottom:10px;display:none;gap:6px;z-index:5;flex-wrap:wrap;justify-content:center;width:min(300px,calc(100% - 16px))}
+#touch button{width:64px;height:48px;font-size:17px;background:rgba(20,30,55,.82)}
+@media (pointer:coarse){
+  #touch{display:flex}
+  #side{bottom:126px!important;top:auto}
+  #prompt{bottom:auto;top:96px}
+}
+@media (max-width:760px){
+  #top{gap:6px;padding:8px 10px}
+  .mark{font-size:15px;letter-spacing:.22em}
+  #top button{min-height:34px;padding:3px 7px;font-size:13px}
+  .grp button{min-width:36px}
+  .clock .hide-s{display:none}
+  .spacer{display:none}
+  #side{top:auto;bottom:10px;right:8px;left:8px;width:auto;max-height:32vh}
+  .card{padding:10px 12px}.card h2{font-size:18px}
+  #journal{top:96px;bottom:auto;left:8px;width:calc(100% - 16px);max-height:24vh}
+  body[data-mode=surface] #journal{display:none}
+  .toast{top:96px}
+}
+@media (prefers-reduced-motion:reduce){.toast{transition:none}}
+</style>
+</head>
+<body data-mode="title">
+<canvas id="view" aria-label="The simulated universe"></canvas>
+
+<section id="title" aria-labelledby="t-h">
+  <div class="ttl">
+    <h1 id="t-h">AXIOM</h1>
+    <p class="tag">Do not program what exists. Program what makes existence possible.</p>
+    <p>Eight kinds of atom, a bond law, gravity, light and fusion. Everything else here is a consequence: stars, worlds, air, seas, weather, and possibly strands of matter that happen to copy themselves. Nothing you will find was placed by the developer, including anything alive.</p>
+    <div class="start">
+      <label for="seed">Universe seed</label>
+      <input id="seed" inputmode="numeric" autocomplete="off">
+      <button id="reseed" type="button">Random</button>
+      <button id="begin" type="button">Begin</button>
+    </div>
+    <div class="laws">
+      <div><b>What is written down</b>Atoms and their mass, volume, bonding affinity, valence, colour and decay. How bonds store energy. Gravity. Light and heat radiation. Fusion above a pressure threshold.
+        <div class="atoms"><span>Ae</span><span>No</span><span>Ky</span><span>Vy</span><span>Tz</span><span>Qs</span><span>Mx</span><span>Xn</span></div></div>
+      <div><b>What is not</b>No planets, terrain, oceans, atmospheres, compounds or creatures. No copying, metabolism or survival rule. Polymers only act on whatever chain they touch; whether one ever copies itself is up to chance.</div>
+      <div><b>How to play</b>Watch the clouds collapse, then fly between the stars, land on worlds and scan them. The journal records only what the instruments measure. Different seeds give different universes.</div>
+    </div>
+  </div>
+</section>
+
+<div id="hud" hidden>
+  <header id="top">
+    <span class="mark" aria-label="AXIOM">AXIOM</span>
+    <span class="clock">age <b id="age">0</b> <span class="hide-s" id="rate"></span> <span class="hide-s" id="counts"></span></span>
+    <span class="grp" role="group" aria-label="Time warp">
+      <button data-warp="1" aria-pressed="true">1×</button><button data-warp="4">4×</button><button data-warp="16">16×</button><button data-warp="64">64×</button>
+    </span>
+    <span class="grp lens" role="group" aria-label="Surface lens">
+      <button data-lens="normal" aria-pressed="true">Sight</button><button data-lens="bio">Life</button><button data-lens="heat">Heat</button><button data-lens="chem">Compounds</button>
+    </span>
+    <span class="spacer"></span>
+    <span class="grp">
+      <button id="btn-survey" aria-pressed="false">Survey</button>
+      <button id="btn-map" aria-pressed="false">Map</button>
+      <button id="btn-journal" aria-pressed="true">Journal</button>
+      <button id="btn-help">Help</button>
+      <button id="btn-new" title="Start a new universe">New</button>
+    </span>
+  </header>
+  <aside id="side">
+    <div class="card" id="panel" aria-live="polite"></div>
+    <div class="card" id="inspect" hidden></div>
+    <div class="card" id="survey" hidden></div>
+  </aside>
+  <section id="journal" class="card" aria-label="Journal">
+    <h3>Journal · what the instruments have recorded</h3>
+    <ol id="journal-list"></ol>
+  </section>
+  <div id="prompt" hidden></div>
+  <div id="toast" class="toast" role="status"></div>
+  <div id="touch" aria-label="Touch controls">
+    <button data-hold="a" aria-label="Left">◀</button><button data-hold="w" aria-label="Thrust">▲</button><button data-hold="d" aria-label="Right">▶</button>
+    <button data-hold="s" aria-label="Brake or descend">▼</button><button data-tap="l" aria-label="Land">L</button><button data-tap="t" aria-label="Take off">T</button>
+    <button data-tap="tab" aria-label="Next target">⇥</button><button data-tap="g" aria-label="Autopilot">G</button>
+  </div>
+</div>
+
+<div id="help" hidden role="dialog" aria-modal="true" aria-labelledby="help-h">
+  <div class="card">
+    <h2 id="help-h">Controls and instruments</h2>
+    <h3>In space</h3>
+    <table>
+      <tr><td>W / ↑</td><td>Thrust. Hold Shift to boost for long crossings.</td></tr>
+      <tr><td>A D / ← →</td><td>Turn. S / ↓ brakes.</td></tr>
+      <tr><td>Click, Tab</td><td>Choose a target. G engages autopilot to it.</td></tr>
+      <tr><td>L</td><td>Land on the nearby world.</td></tr>
+      <tr><td>M, wheel, + −</td><td>Map of the whole universe; zoom.</td></tr>
+      <tr><td>Survey</td><td>Every watched world at a glance. Click a row to fly there.</td></tr>
+      <tr><td>1 2 3 4</td><td>Time warp 1×, 4×, 16×, 64× (the universe runs as fast as your machine allows).</td></tr>
+    </table>
+    <h3>On a surface</h3>
+    <table>
+      <tr><td>A D, W / Space, S</td><td>Steer the lander, fire its jet, descend.</td></tr>
+      <tr><td>Mouse, click, wheel</td><td>Scan the cell under the cursor; click to pin it; zoom.</td></tr>
+      <tr><td>B, H, C, V</td><td>Lenses: life (strands coloured by sequence), heat, compounds, plain sight.</td></tr>
+      <tr><td>T</td><td>Take off.</td></tr>
+    </table>
+    <h3>Reading strands</h3>
+    <p>Each strand is 32 monomers. When two strands touch they join and act on the joined chain: <code>&lt; &gt;</code> and <code>{ }</code> move two binding sites, <code>+ -</code> nudge a monomer, <code>.</code> and <code>,</code> template one site onto the other, <code>[ ]</code> loop while a site is non-null, <code>*</code> lowers the chemistry's activation barrier nearby, <code>·</code> and <code>a b c d</code> do nothing. In the Life lens each parcel is coloured by its strand's sequence; random strands look like confetti, and a lineage of identical copies shows up as one colour spreading.</p>
+    <h3>What is decoration</h3>
+    <p>The distant starfield and the ship. Everything else on screen is the simulation or a measurement of it.</p>
+    <p><button id="help-close">Close</button></p>
+  </div>
+</div>
+
+<script src="src/core.js"></script>
+<script src="src/laws.js"></script>
+<script src="src/cosmos.js"></script>
+<script src="src/life.js"></script>
+<script src="src/surface.js"></script>
+<script src="src/observe.js"></script>
+<script src="src/host.js"></script>
+<script src="src/universe.js"></script>
+<script src="src/render.js"></script>
+<script src="src/game.js"></script>
+</body>
+</html>
