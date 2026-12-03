@@ -1,566 +1,405 @@
-// AXIOM game: the observer. A ship, a lander, instruments and a journal.
-// Nothing the player does changes the laws; the ship only goes and looks.
+// AXIOM game: the observer. A camera that can travel anywhere and zoom from the
+// whole universe down to single particles, plus instruments and a journal.
+// The observer changes nothing.
 (function () {
   const A = globalThis.AXIOM;
   const L = A.laws;
-  const { ELEMENTS, NE, MOL } = L;
-  const R = A.render;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmt = (n, d = 0) => Number(n).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });
+  const SYL = ['ka', 've', 'lo', 'tu', 'ris', 'an', 'me', 'qo', 'sa', 'dri', 'el', 'nu', 'zor', 'pha', 'ith', 'ul', 'ce', 'mor', 'ty', 'vas', 'or', 'ne', 'xi', 'bel'];
+  const nameOf = (seed, id) => { const r = new A.RNG(A.hash32(seed, id, 'name')); let s = ''; for (let i = 0, n = 2 + r.int(2); i < n; i++) s += SYL[r.int(SYL.length)]; return s[0].toUpperCase() + s.slice(1); };
 
-  const canvas = $('view');
-  const ctx = canvas.getContext('2d');
-  let Wv = 0, Hv = 0, dpr = 1;
+  const canvas = $('view'), overlay = $('overlay');
+  const octx = overlay.getContext('2d');
+  let W = 0, H = 0, dpr = 1;
   function resize() {
     dpr = Math.min(2, window.devicePixelRatio || 1);
-    Wv = canvas.clientWidth; Hv = canvas.clientHeight;
-    canvas.width = Math.round(Wv * dpr); canvas.height = Math.round(Hv * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    W = canvas.clientWidth; H = canvas.clientHeight;
+    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+    overlay.width = canvas.width; overlay.height = canvas.height;
+    octx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
   new ResizeObserver(resize).observe(canvas);
   resize();
 
   const G = {
-    mode: 'title', U: null, space: new R.SpaceView(), surf: new R.SurfaceView(),
-    cam: { x: 0, y: 0, zoom: 0.08 }, map: false, labels: true,
-    ship: { x: 0, y: 0, vx: 0, vy: 0, a: -Math.PI / 2, ref: null, target: null, auto: false, thrust: 0 },
-    lander: { x: 0, y: 2, vx: 0, vy: 0, world: -1, jet: 0 },
-    keys: new Set(), mouse: { x: 0, y: 0, in: false, cell: -1 }, inspect: null, pinned: -1, lastInspect: 0,
-    lastT: performance.now(), uDt: 0, journalOpen: true, unseen: 0, help: false,
+    sim: null, view: null, worker: null, seed: 0, running: false, paused: false,
+    cam: { x: 0, y: 0, zoom: 0.2, mode: 0, sel: -1, bonds: true },
+    speed: 8, stepsPerSec: 0, inflight: 0, frameMs: 16,
+    a: null, aAt: 0, aSteps: 0, reading: false, lastRead: 0,
+    names: new Map(), selBody: -1, follow: false, picked: null,
+    journal: [], seen: new Set(), shining: new Set(), structSeen: new Map(), stats0: null,
+    keys: new Set(), drag: null,
   };
   window.AXIOM_GAME = G;
+  const bodyName = (id) => { if (!G.names.has(id)) G.names.set(id, nameOf(G.seed, id)); return G.names.get(id); };
+  const simTime = () => (G.sim ? G.sim.steps * L.K.dt : 0);
 
-  // ---- input -----------------------------------------------------------------
-  const typing = (e) => e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA');
-  addEventListener('keydown', (e) => {
-    if (typing(e)) return;
-    const k = e.key.toLowerCase();
-    if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'tab'].includes(k)) e.preventDefault();
-    if (G.keys.has(k)) return;
-    G.keys.add(k);
-    onKey(k, e);
-  });
-  addEventListener('keyup', (e) => G.keys.delete(e.key.toLowerCase()));
-  addEventListener('blur', () => G.keys.clear());
-  canvas.addEventListener('mousemove', (e) => { const r = canvas.getBoundingClientRect(); G.mouse.x = e.clientX - r.left; G.mouse.y = e.clientY - r.top; G.mouse.in = true; });
-  canvas.addEventListener('mouseleave', () => { G.mouse.in = false; });
-  canvas.addEventListener('wheel', (e) => {
-    e.preventDefault();
-    if (G.mode === 'space' || G.mode === 'genesis') G.cam.zoom = A.clamp(G.cam.zoom * Math.exp(-e.deltaY * 0.0015), 0.01, 12);
-    else if (G.mode === 'surface') G.cellPx = A.clamp(Math.round((G.cellPx || 10) * Math.exp(-e.deltaY * 0.002)), 4, 24);
-  }, { passive: false });
-  canvas.addEventListener('click', (e) => {
-    if (G.mode === 'surface') { G.pinned = G.pinned === G.mouse.cell ? -1 : G.mouse.cell; requestInspect(true); return; }
-    if (G.mode === 'space' || G.mode === 'genesis') {
-      // pick the body nearest the click
-      const r = canvas.getBoundingClientRect();
-      const mx = e.clientX - r.left, my = e.clientY - r.top;
-      let best = null, bd = 24;
-      for (const b of G.U.cosmos.bodies) {
-        if (b.kind === 'dust') continue;
-        const X = (b.x - G.cam.x) * G.cam.zoom + Wv / 2, Y = (b.y - G.cam.y) * G.cam.zoom + Hv / 2;
-        const d = Math.hypot(X - mx, Y - my) - Math.max(2, b.r * G.cam.zoom);
-        if (d < bd) { bd = d; best = b; }
-      }
-      if (best) { G.ship.target = best; G.ship.auto = false; toast(`Target set: ${G.U.nameOf(best)}. Press G to fly there.`); }
-    }
-  });
-
-  function onKey(k, e) {
-    if (k === '?' || (k === '/' && e.shiftKey) || k === 'f1') { toggleHelp(); return; }
-    if (k === 'escape') { if (G.help) toggleHelp(false); else if (G.map) setMap(false); return; }
-    if (!G.U) return;
-    if (G.mode === 'genesis' && k === 'enter') { G.U.cosmos.t = Math.max(G.U.cosmos.t, A.GENESIS_T); return; }
-    if (['1', '2', '3', '4'].includes(k)) setWarp([1, 4, 16, 64][+k - 1]);
-    if (k === 'n') G.labels = !G.labels;
-    if (G.mode === 'space') {
-      if (k === 'm') setMap(!G.map);
-      if (k === 'l') tryLand();
-      if (k === 'g') { if (G.ship.target) { G.ship.auto = !G.ship.auto; toast(G.ship.auto ? `Autopilot engaged: ${G.U.nameOf(G.ship.target)}` : 'Autopilot off'); } else toast('No target. Click a body, or press Tab.'); }
-      if (k === 'tab') cycleTarget(e.shiftKey ? -1 : 1);
-      if (k === '=' || k === '+') G.cam.zoom = Math.min(12, G.cam.zoom * 1.25);
-      if (k === '-' || k === '_') G.cam.zoom = Math.max(0.01, G.cam.zoom / 1.25);
-    } else if (G.mode === 'surface') {
-      if (k === 't') takeOff();
-      if (k === 'b') setLens(G.surf.mode === 'bio' ? 'normal' : 'bio');
-      if (k === 'h') setLens(G.surf.mode === 'heat' ? 'normal' : 'heat');
-      if (k === 'c') setLens(G.surf.mode === 'chem' ? 'normal' : 'chem');
-      if (k === 'v') setLens('normal');
-    }
-  }
-
-  // ---- universe lifecycle ---------------------------------------------------------
-  function begin(seed) {
-    $('title').hidden = true;
-    $('hud').hidden = false;
-    G.U = new A.Universe(seed, onJournal);
-    G.mode = 'genesis';
-    G.cam = { x: 0, y: 0, zoom: Math.min(Wv, Hv) / (G.U.cosmos.radius * 2.3) };
-    $('journal-list').innerHTML = '';
-    if (matchMedia('(max-width: 760px)').matches) setJournal(false);
-    try { location.hash = 'seed' + seed; } catch (e) { /* hash not available */ }
-    setWarp(1);
-  }
-
-  function enterSpace() {
-    G.mode = 'space';
-    G.uDt = 0;
-    const U = G.U;
-    // start beside the watched world whose starlight is closest to temperate
-    let best = null, bs = Infinity;
-    for (const [id, s] of U.surf) { const b = s.body; const sc = Math.abs(Math.log(Math.max(b.flux, 1e-3))); if (sc < bs) { bs = sc; best = b; } }
-    if (!best) best = U.cosmos.stars[0] || U.cosmos.bodies[0];
-    const sh = G.ship;
-    sh.x = best.x + best.r + 40; sh.y = best.y - 20; sh.vx = 0; sh.vy = 0; sh.ref = best; sh.target = best; sh.auto = false;
-    G.cam = { x: sh.x, y: sh.y, zoom: 0.9 };
-    toast(`You arrive near ${U.nameOf(best)}. Press L when close to land, M for the map.`, 6000);
-  }
-
-  function tryLand() {
-    const b = nearestWorld();
-    if (!b) { toast('No world close enough to land on.'); return; }
-    if (b.kind !== 'planet') { toast(`${G.U.nameOf(b)} has no surface to land on.`); return; }
-    if (!G.U.surf.has(b.id)) { G.U.addSurface(b); G.U.log(`First close observation of ${G.U.nameOf(b)}; its surface model is forming.`, b, 'world'); }
-    G.mode = 'surface';
-    G.lander = { x: Math.random() * A.Surface.W, y: 1, vx: 0, vy: 0, world: b.id, jet: 0, placed: false };
-    G.camY = undefined;
-    G.U.setFocus(b.id);
-    G.pinned = -1; G.inspect = null;
-    setMap(false);
-    G.journalWas = G.journalOpen; setJournal(false);
-  }
-  function setJournal(on) { G.journalOpen = on; $('journal').classList.toggle('closed', !on); $('btn-journal').setAttribute('aria-pressed', String(on)); }
-  function takeOff() {
-    const b = G.U.bodyById(G.lander.world);
-    G.mode = 'space';
-    G.U.setFocus(-1);
-    if (b) { const sh = G.ship; const a = Math.random() * 6.283; sh.x = b.x + Math.cos(a) * (b.r + 30); sh.y = b.y + Math.sin(a) * (b.r + 30); sh.vx = sh.vy = 0; sh.ref = b; }
-    G.cam.zoom = Math.max(G.cam.zoom, 0.9);
-    if (G.journalWas !== undefined) setJournal(G.journalWas);
-    $('inspect').hidden = true;
-  }
-  function nearestWorld() {
-    const sh = G.ship; let best = null, bd = Infinity;
-    for (const b of G.U.cosmos.bodies) {
-      if (b.kind === 'dust') continue;
-      const d = Math.hypot(b.x - sh.x, b.y - sh.y) - b.r;
-      if (d < 70 && d < bd) { bd = d; best = b; }
-    }
-    return best;
-  }
-  function cycleTarget(dir) {
-    const list = [...G.U.surf.values()].map((s) => s.body).concat(G.U.cosmos.stars).filter((b) => !b.dead);
-    if (!list.length) return;
-    const sh = G.ship;
-    list.sort((a, b) => Math.hypot(a.x - sh.x, a.y - sh.y) - Math.hypot(b.x - sh.x, b.y - sh.y));
-    let i = list.indexOf(sh.target);
-    i = (i + dir + list.length) % list.length;
-    sh.target = list[i];
-    toast(`Target: ${G.U.nameOf(sh.target)} (G for autopilot)`);
-  }
-
-  function setWarp(w) {
-    if (!G.U) return;
-    G.U.warp = w;
-    document.querySelectorAll('[data-warp]').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.warp === w)));
-  }
-  function setMap(on) {
-    G.map = on;
-    $('btn-map').setAttribute('aria-pressed', String(on));
-    if (on) { G.prevZoom = G.cam.zoom; G.cam.zoom = Math.min(Wv, Hv) / (G.U.cosmos.radius * 2.4); }
-    else if (G.prevZoom) G.cam.zoom = G.prevZoom;
-  }
-  function setLens(m) {
-    G.surf.mode = m; G.surf.frameTick = -1;
-    document.querySelectorAll('[data-lens]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.lens === m)));
-  }
-  function toggleHelp(on) { G.help = on === undefined ? !G.help : on; $('help').hidden = !G.help; }
-
-  // ---- journal -----------------------------------------------------------------
-  function onJournal(e) {
-    const li = document.createElement('li');
-    li.className = 'j-' + e.kind;
-    const age = document.createElement('span'); age.className = 'j-t'; age.textContent = fmt(e.t);
-    const tx = document.createElement('span'); tx.className = 'j-x'; tx.textContent = (e.name && !e.text.includes(e.name) ? e.name + ': ' : '') + e.text;
-    li.append(age, tx);
-    if (e.body >= 0) { li.tabIndex = 0; li.addEventListener('click', () => { const b = G.U.bodyById(e.body); if (b) { G.ship.target = b; toast(`Target: ${G.U.nameOf(b)}. G to fly there.`); } }); }
-    const list = $('journal-list');
-    list.prepend(li);
-    while (list.children.length > 80) list.lastChild.remove();
-    if (e.kind === 'world' && /copied|unrelated lineage/.test(e.text)) toast(`${e.name}: ${e.text}`, 7000, 'life');
-  }
-
-  let toastTimer = 0;
-  function toast(text, ms = 3200, cls = '') {
-    const t = $('toast'); t.textContent = text; t.className = 'toast show ' + cls;
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.className = 'toast'; }, ms);
-  }
-
-  // ---- ship ----------------------------------------------------------------------
-  function updateShip(dt) {
-    const sh = G.ship, k = G.keys, U = G.U;
-    // co-moving: the ship rides along with whatever body dominates its neighbourhood
-    if (sh.ref && !sh.ref.dead) { sh.x += sh.ref.vx * G.uDt; sh.y += sh.ref.vy * G.uDt; }
-    else if (sh.ref && sh.ref.dead) { let r = sh.ref; while (r.mergedInto) r = r.mergedInto; sh.ref = r.dead ? null : r; }
-    G.refTimer = (G.refTimer || 0) - dt;
-    if (G.refTimer <= 0) {
-      G.refTimer = 0.3;
-      let best = null, bi = 0, close = null, cd = Infinity;
-      for (const b of U.cosmos.bodies) {
-        if (b.kind === 'dust' || b.m < 0.3) continue;
-        const d = Math.hypot(b.x - sh.x, b.y - sh.y);
-        // right beside a body, ride with it
-        if (d - b.r < 160 && d - b.r < cd) { cd = d - b.r; close = b; }
-        if (d > Math.max(500, b.r * 40)) continue;
-        const inf = b.m / (d * d + 1);
-        if (inf > bi) { bi = inf; best = b; }
-      }
-      if (close) sh.ref = close;
-      else if (best !== sh.ref) {
-        const cur = sh.ref && !sh.ref.dead ? sh.ref.m / (Math.hypot(sh.ref.x - sh.x, sh.ref.y - sh.y) ** 2 + 1) : 0;
-        const far = sh.ref ? Math.hypot(sh.ref.x - sh.x, sh.ref.y - sh.y) > Math.max(500, sh.ref.r * 40) : true;
-        if (!best || far || bi > cur * 1.5) sh.ref = best;
-      }
-    }
-    const boost = k.has('shift');
-    const acc = boost ? 2600 : 190, vmax = boost ? 5200 : 360;
-    let thrust = 0;
-    if (sh.auto && sh.target && !sh.target.dead) {
-      const t = sh.target;
-      const dx = t.x - sh.x, dy = t.y - sh.y, d = Math.hypot(dx, dy);
-      const stop = t.r + 45;
-      if (d < stop + 8 && Math.hypot(sh.vx, sh.vy) < 30) { sh.auto = false; sh.vx = sh.vy = 0; toast(t.kind === 'planet' ? `Arrived at ${U.nameOf(t)}. Press L to land.` : `Arrived at ${U.nameOf(t)}.`); }
-      else {
-        const A2 = 2600;
-        const want = Math.min(5200, Math.sqrt(2 * A2 * 0.5 * Math.max(0, d - stop)));
-        const tvx = (dx / d) * want, tvy = (dy / d) * want;
-        const ex = tvx - sh.vx, ey = tvy - sh.vy, el = Math.hypot(ex, ey);
-        const step = Math.min(el, A2 * dt);
-        if (el > 0) { sh.vx += (ex / el) * step; sh.vy += (ey / el) * step; }
-        sh.a = Math.atan2(sh.vy || dy, sh.vx || dx);
-        thrust = step > 1 ? 1 : 0;
-      }
-    } else {
-      if (k.has('a') || k.has('arrowleft')) sh.a -= 3.2 * dt;
-      if (k.has('d') || k.has('arrowright')) sh.a += 3.2 * dt;
-      if (k.has('w') || k.has('arrowup')) { sh.vx += Math.cos(sh.a) * acc * dt; sh.vy += Math.sin(sh.a) * acc * dt; thrust = 1; }
-      if (k.has('s') || k.has('arrowdown')) { const f = Math.exp(-3.5 * dt); sh.vx *= f; sh.vy *= f; }
-      const v = Math.hypot(sh.vx, sh.vy);
-      if (v > vmax) { sh.vx *= vmax / v; sh.vy *= vmax / v; }
-      if (!boost && v > 360) { const f = Math.exp(-2 * dt); sh.vx *= f; sh.vy *= f; }
-    }
-    sh.thrust = thrust;
-    sh.x += sh.vx * dt; sh.y += sh.vy * dt;
-    // bodies are solid
-    for (const b of U.cosmos.bodies) {
-      if (b.kind === 'dust') continue;
-      const dx = sh.x - b.x, dy = sh.y - b.y, d = Math.hypot(dx, dy), m = b.r + 3;
-      if (d < m && d > 0) { sh.x = b.x + (dx / d) * m; sh.y = b.y + (dy / d) * m; const vn = (sh.vx * dx + sh.vy * dy) / d; if (vn < 0) { sh.vx -= (vn * dx) / d; sh.vy -= (vn * dy) / d; } }
-    }
-    if (!G.map) { G.cam.x += (sh.x - G.cam.x) * Math.min(1, dt * 8); G.cam.y += (sh.y - G.cam.y) * Math.min(1, dt * 8); }
-  }
-
-  function drawShip(sx, sy) {
-    const sh = G.ship;
-    const X = sx(sh.x), Y = sy(sh.y);
-    ctx.save(); ctx.translate(X, Y); ctx.rotate(sh.a);
-    if (sh.thrust) {
-      ctx.fillStyle = `rgba(140,200,255,${0.5 + Math.random() * 0.4})`;
-      ctx.beginPath(); ctx.moveTo(-7, -3); ctx.lineTo(-14 - Math.random() * 8, 0); ctx.lineTo(-7, 3); ctx.fill();
-    }
-    ctx.fillStyle = '#e9f1ff'; ctx.strokeStyle = '#7fa8ff'; ctx.lineWidth = 1.2;
-    ctx.beginPath(); ctx.moveTo(11, 0); ctx.lineTo(-7, -7); ctx.lineTo(-4, 0); ctx.lineTo(-7, 7); ctx.closePath(); ctx.fill(); ctx.stroke();
-    ctx.restore();
-    // target marker
-    const t = sh.target;
-    if (t && !t.dead) {
-      const tx = sx(t.x), ty = sy(t.y), r = Math.max(6, t.r * G.cam.zoom + 6);
-      ctx.strokeStyle = sh.auto ? 'rgba(125,255,178,0.9)' : 'rgba(255,210,138,0.85)'; ctx.lineWidth = 1.2;
-      ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.arc(tx, ty, r, 0, 6.283); ctx.stroke(); ctx.setLineDash([]);
-      if (tx < 0 || tx > Wv || ty < 0 || ty > Hv) {
-        const a = Math.atan2(ty - Y, tx - X);
-        const ex = A.clamp(X + Math.cos(a) * 1e4, 30, Wv - 30), ey = A.clamp(Y + Math.sin(a) * 1e4, 30, Hv - 30);
-        ctx.save(); ctx.translate(ex, ey); ctx.rotate(a);
-        ctx.fillStyle = ctx.strokeStyle; ctx.beginPath(); ctx.moveTo(10, 0); ctx.lineTo(-6, -6); ctx.lineTo(-6, 6); ctx.fill(); ctx.restore();
-      }
-    }
-  }
-
-  // ---- lander ----------------------------------------------------------------------
-  function solidAt(f, x, y) {
-    const W = A.Surface.W, H = A.Surface.H;
-    if (y >= H) return true; if (y < 0) return false;
-    const i = (y | 0) * W + ((((x | 0) % W) + W) % W);
-    return f.ph[i] === 1;
-  }
-  function liquidAt(f, x, y) {
-    const W = A.Surface.W, H = A.Surface.H;
-    if (y < 0 || y >= H) return false;
-    return f.ph[(y | 0) * W + ((((x | 0) % W) + W) % W)] === 2;
-  }
-  function updateLander(dt) {
-    const f = G.U.frame, l = G.lander, k = G.keys;
-    if (!f || f.id !== l.world) return;
-    const W = A.Surface.W;
-    if (!l.placed) {
-      // come down through the air and stop a little above the first liquid or ground
-      // the ground is the top of the continuous condensed layer, found from below
-      // (drops and flakes falling through the air don't count)
-      const x = l.x | 0, Hh = A.Surface.H;
-      let y = Hh - 1, gap = 0, top = Hh - 1;
-      while (y > 0 && gap < 4) { const p = f.ph[y * W + x]; if (p === 1 || p === 2) { top = y; gap = 0; } else gap++; y--; }
-      l.y = Math.max(1, top - 6); l.placed = true; G.camY = l.y;
-    }
-    const g = 9 * Math.min(3, f.g);
-    const inLiq = liquidAt(f, l.x, l.y);
-    l.jet = 0;
-    let ax = 0, ay = g * (inLiq ? 0.25 : 1);
-    if (k.has('a') || k.has('arrowleft')) ax -= 22;
-    if (k.has('d') || k.has('arrowright')) ax += 22;
-    if (k.has('w') || k.has('arrowup') || k.has(' ')) { ay -= g + 18; l.jet = 1; }
-    if (k.has('s') || k.has('arrowdown')) ay += 12;
-    l.vx += ax * dt; l.vy += ay * dt;
-    const drag = inLiq ? 3 : 0.6;
-    l.vx *= Math.exp(-drag * dt); l.vy *= Math.exp(-drag * dt * 0.6);
-    l.vx = A.clamp(l.vx, -30, 30); l.vy = A.clamp(l.vy, -30, 30);
-    // move, colliding with solid cells
-    let nx = l.x + l.vx * dt;
-    if (solidAt(f, nx, l.y) || solidAt(f, nx, l.y - 0.9)) { l.vx = 0; nx = l.x; }
-    let ny = l.y + l.vy * dt;
-    if (l.vy > 0 && solidAt(f, nx, ny + 0.01)) { ny = Math.floor(ny + 0.01) - 0.01; l.vy = 0; }
-    if (l.vy < 0 && solidAt(f, nx, ny - 1)) { ny = Math.floor(ny) + 0.99; l.vy = 0; }
-    if (ny < 0.5) { ny = 0.5; l.vy = Math.max(0, l.vy); }
-    let guard = 0; while (solidAt(f, nx, ny - 0.5) && guard++ < 128) ny -= 1;
-    l.x = ((nx % W) + W) % W; l.y = ny;
-  }
-
-  function requestInspect(force) {
-    const now = performance.now();
-    const cell = G.pinned >= 0 ? G.pinned : G.mouse.cell;
-    if (cell < 0) return;
-    if (!force && now - G.lastInspect < 180 && G.inspect && G.inspect.cell === cell) return;
-    if (!force && now - G.lastInspect < 120) return;
-    G.lastInspect = now;
-    G.U.inspect(G.lander.world, cell, (m) => { G.inspect = m; renderInspect(); });
-  }
-
-  // ---- panels ----------------------------------------------------------------------
-  function bars(b) {
-    const rows = [];
-    for (let z = 1; z <= NE; z++) {
-      const f = b.comp[z] / b.m; if (f < 0.002) continue;
-      const e = ELEMENTS[z];
-      rows.push(`<div class="bar"><span class="bs" style="--c:rgb(${e.rgb.join(',')})">${e.sym}</span><span class="bt"><i style="width:${Math.max(1, f * 100).toFixed(1)}%"></i></span><span class="bv">${(f * 100).toFixed(f < 0.1 ? 1 : 0)}%</span></div>`);
-    }
-    return rows.join('');
-  }
-  function kindLabel(b) {
-    if (b.kind === 'star') return b.giant ? 'Giant star, fusing Nobilon' : 'Star, fusing Aether';
-    if (b.kind === 'remnant') return 'Stellar remnant';
-    if (b.kind === 'planet') return 'World';
-    return 'Debris';
-  }
-  function statsBlock(st) {
-    if (!st) return '<p class="muted">Surface model forming…</p>';
-    const pct = (n, tot) => tot ? Math.round((100 * n) / tot) : 0;
-    const gasTot = st.atm.reduce((s, x) => s + x.count, 0);
-    const air = st.atm.length ? st.atm.slice(0, 3).map((x) => `${esc(x.formula)} ${pct(x.count, gasTot)}%`).join(', ') : 'none';
-    const liq = st.liq.length ? st.liq.slice(0, 3).map((x) => esc(x.formula)).join(', ') : 'none';
-    const sol = st.sol.length ? st.sol.slice(0, 3).map((x) => esc(x.formula)).join(', ') : 'none';
-    const life = `<dt>Strands</dt><dd>${fmt(st.polymers)} (${fmt(st.unique)} distinct)</dd>`;
-    const lins = st.lineages.length ? `<div class="lin"><div class="muted small">Lineages of identical strands</div>${st.lineages.slice(0, 3).map((l) => `<div class="ln"><b style="color:hsl(${l.hue} 80% 65%)">${l.count}×</b><code>${esc(l.seq)}</code></div>`).join('')}</div>` : '';
-    return `<dl class="kv">
-      <dt>Surface</dt><dd>${fmt(st.surfT)} K <span class="muted">(${fmt(st.tMin)}–${fmt(st.tMax)})</span></dd>
-      <dt>Air</dt><dd>${air} <span class="muted">· ${fmt(st.gasPerCol)} deep</span></dd>
-      <dt>Liquid</dt><dd>${liq}${st.sea > 0.02 ? ` <span class="muted">· covers ${Math.round(st.sea * 100)}%</span>` : ''}</dd>
-      <dt>Ground</dt><dd>${sol}</dd>
-      ${life}
-    </dl>${lins}`;
-  }
-  let panelAt = 0;
-  function renderPanel(force) {
-    const now = performance.now();
-    if (!force && now - panelAt < 400) return;
-    panelAt = now;
-    const U = G.U, el = $('panel');
-    if (G.mode === 'genesis') {
-      const p = Math.min(1, U.cosmos.t / A.GENESIS_T);
-      const k = {}; for (const b of U.cosmos.bodies) k[b.kind] = (k[b.kind] || 0) + 1;
-      el.innerHTML = `<h2>Genesis</h2><p>Uneven clouds of Aether, Nobilon and a trace of heavier atoms are collapsing under their own gravity. Nothing here has been placed.</p>
-        <div class="prog"><i style="width:${(p * 100).toFixed(1)}%"></i></div>
-        <dl class="kv"><dt>Parcels</dt><dd>${fmt(U.cosmos.bodies.length)}</dd><dt>Stars</dt><dd>${fmt(k.star || 0)}</dd><dt>Worlds</dt><dd>${fmt(k.planet || 0)}</dd></dl>
-        <p class="muted">Press Enter to arrive now.</p>`;
+  // ---- start ---------------------------------------------------------------------
+  async function begin() {
+    const seed = parseInt($('seed').value, 10) >>> 0;
+    const N = +$('size').value;
+    $('begin').disabled = true; $('status').textContent = 'Starting the GPU…';
+    try {
+      G.sim = await A.Sim.create(N, seed);
+    } catch (e) {
+      $('status').textContent = e.message + ' AXIOM needs WebGPU: a current Chrome or Edge, Safari 26 or later, or Firefox 141 or later on Windows.';
+      $('begin').disabled = false;
       return;
     }
-    if (G.mode === 'surface') {
-      const b = U.bodyById(G.lander.world), s = U.surf.get(G.lander.world);
-      if (!b || !s) { el.innerHTML = '<p>This world is gone.</p>'; return; }
-      const f = U.frame;
-      const day = U.envOf(b).dayLen;
-      el.innerHTML = `<h2>${esc(U.nameOf(b))}</h2>
-        <p class="sub">${kindLabel(b)} · mass ${fmt(b.m, 2)} · gravity ${f ? fmt(f.g, 2) : '…'} · day ${fmt(day)} ticks · starlight ${fmt(b.flux, 2)}</p>
-        ${statsBlock(s.stats)}
-        <p class="muted">Surface tick ${f ? fmt(f.tick) : '…'}</p>`;
-      return;
-    }
-    const sh = G.ship;
-    const b = sh.target && !sh.target.dead ? sh.target : nearestWorld();
-    if (!b) { el.innerHTML = `<h2>Open space</h2><p>Click a body or press Tab to pick a target. M opens the map.</p>`; return; }
-    const d = Math.hypot(b.x - sh.x, b.y - sh.y);
-    const s = U.surf.get(b.id);
-    let extra = '';
-    if (b.kind === 'star' || b.kind === 'remnant') extra = `<dl class="kv"><dt>Light</dt><dd>${fmt(b.lum)}</dd><dt>Colour temp.</dt><dd>${fmt(b.teff)} K</dd></dl>`;
-    else if (s) extra = statsBlock(s.stats);
-    else if (b.kind === 'planet') extra = '<p class="muted">Not yet observed closely. Land to start a surface model.</p>';
-    el.innerHTML = `<h2>${esc(U.nameOf(b))}</h2>
-      <p class="sub">${kindLabel(b)} · mass ${fmt(b.m, 2)} · radius ${fmt(b.r, 1)}${b.kind === 'planet' ? ` · starlight ${fmt(b.flux, 2)}` : ''} · ${fmt(d)} away</p>
-      <div class="bars">${bars(b)}</div>${extra}`;
-  }
-  function renderInspect() {
-    const m = G.inspect, el = $('inspect');
-    if (G.mode !== 'surface' || !m) { el.hidden = true; return; }
-    el.hidden = false;
-    const phase = ['empty', 'solid', 'liquid', 'gas'][m.ph];
-    const mol = m.mol ? MOL[m.mol] : null;
-    let html = `<div class="ih"><b>${mol ? esc(mol.formula) : 'Vacuum'}</b> <span class="muted">${phase}${m.mol ? ` · ${fmt(m.T)} K` : ''}${G.pinned >= 0 ? ' · pinned' : ''}</span></div>`;
-    if (mol) html += `<div class="muted small">melts ${fmt(mol.Tm)} K · boils ${fmt(mol.Tb)} K · ${mol.fv ? mol.fv + ' open bonds' : 'saturated'}</div>`;
-    if (m.strands && m.strands.length) {
-      html += m.strands.map((s) => `<div class="strand${s.copies >= 5 ? ' many' : ''}"><code>${esc(s.seq)}</code><span>${s.copies > 1 ? s.copies + ' copies' : 'unique'}</span></div>`).join('');
-    }
-    el.innerHTML = html;
-  }
-
-  let surveyAt = 0;
-  function renderSurvey(force) {
-    const el = $('survey');
-    if (!G.survey || !G.U || G.mode === 'genesis') { el.hidden = true; return; }
-    const now = performance.now(); if (!force && now - surveyAt < 1500) return; surveyAt = now;
-    el.hidden = false;
-    const rows = [...G.U.surf.values()].filter((s) => !s.body.dead).map((s) => ({ b: s.body, st: s.stats }));
-    const life = (st) => (st && st.lineages.length ? st.lineages[0].count : 0);
-    rows.sort((a, b) => life(b.st) - life(a.st) || ((b.st ? b.st.sea : 0) - (a.st ? a.st.sea : 0)));
-    el.innerHTML = `<h2>Survey</h2><p class="sub">Watched worlds. Click a row to fly there.</p><table><thead><tr><th>World</th><th>Surface</th><th>Liquid</th><th>Strands</th><th>Lineage</th></tr></thead><tbody>${rows.map(({ b, st }) => `<tr data-id="${b.id}"><td>${esc(G.U.nameOf(b))}</td><td>${st ? fmt(st.surfT) + ' K' : '…'}</td><td>${st ? Math.round(st.sea * 100) + '%' : '…'}</td><td>${st ? fmt(st.polymers) : '…'}</td><td class="${life(st) >= 25 ? 'alive' : ''}">${st && life(st) ? life(st) + '×' : '–'}</td></tr>`).join('')}</tbody></table>`;
-  }
-
-  // ---- main loop -------------------------------------------------------------------
-  function frame() {
-    const now = performance.now();
-    const dt = Math.min(0.05, (now - G.lastT) / 1000);
-    G.lastT = now;
-    if (G.U) {
-      const t0 = G.U.cosmos.t;
-      const wasGenesis = G.U.genesis;
-      G.U.update(dt);
-      G.uDt = G.U.cosmos.t - t0;
-      if (wasGenesis && !G.U.genesis) enterSpace();
-      if (wasGenesis) G.uDt = 0;
-    }
-    if (document.body.dataset.mode !== G.mode) document.body.dataset.mode = G.mode;
-    ctx.clearRect(0, 0, Wv, Hv);
-    if (G.mode === 'genesis') {
-      G.space.draw(ctx, Wv, Hv, G.U, G.cam, { labels: false });
-    } else if (G.mode === 'space') {
-      updateShip(dt);
-      if (G.map) { G.cam.x += (0 - G.cam.x) * 0.1; G.cam.y += (0 - G.cam.y) * 0.1; }
-      const { sx, sy } = G.space.draw(ctx, Wv, Hv, G.U, G.cam, { labels: G.labels });
-      drawShip(sx, sy);
-      const near = nearestWorld();
-      setPrompt(near && near.kind === 'planet' ? `Press L to land on ${G.U.nameOf(near)}` : '');
-    } else if (G.mode === 'surface') {
-      updateLander(dt);
-      drawSurface();
-    }
-    if (G.U) { renderPanel(); renderTop(); renderSurvey(); }
+    G.seed = seed;
+    const g = A.genesis({ N, seed, half: G.sim.HALF });
+    G.sim.upload(g);
+    G.view = new A.View(G.sim, canvas);
+    G.worker = new Worker('src/observe-worker.js');
+    G.worker.onmessage = onWorker;
+    G.cam.zoom = Math.min(W, H) / (G.sim.HALF * 1.6);
+    G.cam.x = 0; G.cam.y = 0;
+    $('title').hidden = true; $('hud').hidden = false;
+    try { location.hash = 'seed' + seed; } catch (e) { /* no hash */ }
+    G.running = true;
+    log(`${fmt(g.count)} particles in ${g.clouds} turning clouds. Nothing else exists yet.`, 'cosmos');
     requestAnimationFrame(frame);
   }
 
-  function drawSurface() {
-    const f = G.U.frame, l = G.lander;
-    ctx.fillStyle = '#04060c'; ctx.fillRect(0, 0, Wv, Hv);
-    if (!f || f.id !== l.world) {
-      ctx.fillStyle = '#9fb3d9'; ctx.font = '16px "Exo 2", system-ui'; ctx.textAlign = 'center';
-      ctx.fillText('Forming the surface model…', Wv / 2, Hv / 2);
-      setPrompt('');
+  // ---- main loop -------------------------------------------------------------------
+  let lastT = performance.now(), stepAcc = 0, stepWindow = performance.now();
+  function frame() {
+    if (!G.running) return;
+    const now = performance.now();
+    const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
+    moveCamera(dt);
+    const dev = G.sim.device;
+    if (G.inflight < 2) {
+      const enc = dev.createCommandEncoder();
+      const n = G.paused ? 0 : G.speed;
+      if (n) { G.sim.encode(enc, n); stepAcc += n; }
+      G.view.encode(enc, G.cam, W, H);
+      dev.queue.submit([enc.finish()]);
+      const enc2 = dev.createCommandEncoder();
+      G.view.encodeHalo(enc2, G.cam, W, H);
+      dev.queue.submit([enc2.finish()]);
+      G.inflight++;
+      const t0 = performance.now();
+      dev.queue.onSubmittedWorkDone().then(() => { G.inflight--; G.frameMs = G.frameMs * 0.9 + (performance.now() - t0) * 0.1; });
+    }
+    if (now - stepWindow > 1000) { G.stepsPerSec = (stepAcc * 1000) / (now - stepWindow); stepAcc = 0; stepWindow = now; }
+    if (!G.reading && now - G.lastRead > 1500) readNow();
+    drawOverlay();
+    renderTop();
+    requestAnimationFrame(frame);
+  }
+
+  async function readNow() {
+    G.reading = true; G.lastRead = performance.now();
+    try {
+      const snap = await G.sim.read();
+      G.worker.postMessage({ type: 'snapshot', parts: snap.parts, bonds: snap.bonds, stats: snap.stats, steps: snap.steps, N: G.sim.N }, [snap.parts, snap.bonds]);
+    } catch (e) { G.reading = false; }
+  }
+
+  function onWorker(e) {
+    const m = e.data;
+    if (m.type === 'analysis') {
+      G.reading = false;
+      const prev = G.a;
+      G.a = m.a; G.aSteps = m.a.steps; G.aAt = performance.now();
+      if (!G.stats0) G.stats0 = m.a.stats.slice();
+      instruments(prev, m.a);
+      renderPanel(); renderSurvey();
+      if (G.picked) G.worker.postMessage({ type: 'inspect', index: G.picked.index });
+    } else if (m.type === 'pick' || m.type === 'inspect') {
+      G.picked = m.info;
+      G.cam.sel = m.info ? m.info.index : -1;
+      renderPanel();
+    }
+  }
+
+  // ---- what the instruments decide is worth a journal line ---------------------------
+  function instruments(prev, a) {
+    const st = a.stats, T = L.TYPES;
+    const once = (key, text, kind) => { if (G.seen.has(key)) return; G.seen.add(key); log(text, kind); };
+    if (st[0] > 0) once('fusion', 'Somewhere dense enough, particles have collided hard enough to fuse. Matter is turning into light.', 'star');
+    for (let z = 3; z < T.length; z++) if (st[4 + z] > 0) once('forged' + z, `The first ${T[z].name} (${T[z].sym}) has been forged by fusion.`, 'star');
+    const before = new Map(prev ? prev.bodies.map((b) => [b.id, b]) : []);
+    for (const b of a.bodies) {
+      const nm = bodyName(b.id);
+      const dense = b.n / (Math.PI * b.r * b.r) > 0.35;
+      if (prev && dense && b.n >= 300) once('body' + b.id, `A dense clump of ${fmt(b.n)} particles has formed: ${nm}.`, 'cosmos');
+      // fusing: measured as heavier types growing while the lightest shrinks
+      const p = before.get(b.id);
+      b.fusing = !!(p && b.comp[2] - p.comp[2] >= 3 && b.comp[1] < p.comp[1]);
+      if (b.fusing) once('fusing' + b.id, `${nm} is fusing: its Nobilon is growing as its Aether is used up.`, 'star');
+      if (b.n >= 300 && b.lum > 300 && !G.shining.has(b.id)) { G.shining.add(b.id); log(`${nm} is shining.`, 'star'); }
+      if (G.shining.has(b.id) && b.lum < 80) { G.shining.delete(b.id); log(`${nm} has gone dark.`, 'star'); }
+    }
+    if (prev) {
+      const ids = new Set(a.bodies.map((b) => b.id));
+      for (const p of prev.bodies) if (p.n >= 400 && !ids.has(p.id)) {
+        const into = a.bodies.find((b) => Math.hypot(b.x - p.x, b.y - p.y) < b.r + p.r + 20 && b.n > p.n * 0.5);
+        if (into) log(`${bodyName(p.id)} has merged into ${bodyName(into.id)}.`, 'impact');
+      }
+    }
+    if (a.largest) for (const s of [5, 10, 20, 40, 80]) if (a.largest.size >= s) once('big' + s, `A bonded structure of ${a.largest.size} particles exists (${a.largest.formula}).`, 'chem');
+    for (const c of a.complex) {
+      const seenCount = G.structSeen.get(c.sig) || 0;
+      if (c.count >= 12 && c.count >= seenCount * 2) {
+        G.structSeen.set(c.sig, c.count);
+        log(`${c.count} identical copies of a ${c.size}-particle structure (${c.formula}) exist${seenCount ? `, up from ${seenCount}` : ''}.`, 'chem');
+      }
+    }
+  }
+
+  function log(text, kind) {
+    const e = { t: simTime(), text, kind };
+    G.journal.push(e);
+    const li = document.createElement('li'); li.className = 'j-' + kind;
+    const t = document.createElement('span'); t.className = 'j-t'; t.textContent = fmt(e.t);
+    const x = document.createElement('span'); x.className = 'j-x'; x.textContent = text;
+    li.append(t, x);
+    const list = $('journal-list'); list.prepend(li);
+    while (list.children.length > 100) list.lastChild.remove();
+    if (kind === 'chem' && /copies/.test(text)) toast(text, 6000);
+    if (kind === 'star') toast(text, 5000);
+  }
+  let toastTimer = 0;
+  function toast(text, ms = 3500) {
+    const t = $('toast'); t.textContent = text; t.className = 'toast show';
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.className = 'toast'; }, ms);
+  }
+
+  // ---- camera ---------------------------------------------------------------------------
+  function bodyNow(b) {
+    const ds = (G.sim.steps - G.aSteps) * L.K.dt;
+    return { x: b.x + b.vx * ds, y: b.y + b.vy * ds };
+  }
+  function moveCamera(dt) {
+    const k = G.keys, c = G.cam;
+    const sp = (600 / c.zoom) * dt;
+    let moved = false;
+    if (k.has('a') || k.has('arrowleft')) { c.x -= sp; moved = true; }
+    if (k.has('d') || k.has('arrowright')) { c.x += sp; moved = true; }
+    if (k.has('w') || k.has('arrowup')) { c.y -= sp; moved = true; }
+    if (k.has('s') || k.has('arrowdown')) { c.y += sp; moved = true; }
+    if (k.has('q') || k.has('-')) G.zoomAt(Math.exp(-2 * dt), W / 2, H / 2);
+    if (k.has('e') || k.has('=')) G.zoomAt(Math.exp(2 * dt), W / 2, H / 2);
+    if (moved) G.follow = false;
+    if (G.follow && G.a && G.selBody >= 0) {
+      const b = G.a.bodies.find((x) => x.id === G.selBody);
+      if (b) { const p = bodyNow(b); c.x += (p.x - c.x) * Math.min(1, dt * 6); c.y += (p.y - c.y) * Math.min(1, dt * 6); }
+    }
+    if (G.fly) {
+      const f = G.fly; f.t += dt / 1.2;
+      const e = f.t >= 1 ? 1 : 1 - Math.pow(1 - f.t, 3);
+      let tx = f.x, ty = f.y;
+      if (f.body !== undefined && G.a) { const b = G.a.bodies.find((x) => x.id === f.body); if (b) { const p = bodyNow(b); tx = p.x; ty = p.y; } }
+      c.x = f.x0 + (tx - f.x0) * e; c.y = f.y0 + (ty - f.y0) * e;
+      c.zoom = Math.exp(Math.log(f.z0) + (Math.log(f.z1) - Math.log(f.z0)) * e);
+      if (f.t >= 1) { G.fly = null; if (f.body !== undefined) G.follow = true; }
+    }
+  }
+  G.zoomAt = function (f, sx, sy) {
+    const c = G.cam;
+    const wx = c.x + (sx - W / 2) / c.zoom, wy = c.y + (sy - H / 2) / c.zoom;
+    c.zoom = Math.min(60, Math.max(0.03, c.zoom * f));
+    c.x = wx - (sx - W / 2) / c.zoom; c.y = wy - (sy - H / 2) / c.zoom;
+  };
+  function flyToBody(b, zoom) {
+    G.selBody = b.id; G.follow = false;
+    const z1 = zoom || Math.min(40, Math.max(0.6, Math.min(W, H) / (b.r * 4 + 20)));
+    G.fly = { x0: G.cam.x, y0: G.cam.y, z0: G.cam.zoom, z1, x: b.x, y: b.y, body: b.id, t: 0 };
+    renderPanel();
+  }
+
+  // ---- input -------------------------------------------------------------------------------
+  const typing = (e) => e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT');
+  addEventListener('keydown', (e) => {
+    if (typing(e) || !G.running) return;
+    const k = e.key.toLowerCase();
+    if ([' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) e.preventDefault();
+    if (G.keys.has(k)) return;
+    G.keys.add(k);
+    if (k === ' ') setSpeed(G.paused ? G.speedWas || 8 : 0);
+    if (k === '1') setSpeed(2); if (k === '2') setSpeed(8); if (k === '3') setSpeed(24); if (k === '4') setSpeed(64);
+    if (k === 'f' && G.selBody >= 0) { G.follow = !G.follow; renderPanel(); }
+    if (k === 'b') { G.cam.bonds = !G.cam.bonds; }
+    if (k === 'h') setLens(G.cam.mode === 1 ? 0 : 1);
+    if (k === 't') setLens(G.cam.mode === 2 ? 0 : 2);
+    if (k === 'm') { G.follow = false; G.fly = { x0: G.cam.x, y0: G.cam.y, z0: G.cam.zoom, z1: Math.min(W, H) / (G.sim.HALF * 1.6), x: 0, y: 0, t: 0 }; }
+    if (k === 'escape') { if (!$('help').hidden) toggleHelp(false); else { G.selBody = -1; G.picked = null; G.cam.sel = -1; G.follow = false; renderPanel(); } }
+    if (k === '?' || k === '/') toggleHelp();
+  });
+  addEventListener('keyup', (e) => G.keys.delete(e.key.toLowerCase()));
+  addEventListener('blur', () => G.keys.clear());
+  canvas.addEventListener('wheel', (e) => { e.preventDefault(); const r = canvas.getBoundingClientRect(); G.zoomAt(Math.exp(-e.deltaY * 0.0016), e.clientX - r.left, e.clientY - r.top); }, { passive: false });
+  canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); G.drag = { x: e.clientX, y: e.clientY, cx: G.cam.x, cy: G.cam.y, moved: false }; });
+  canvas.addEventListener('pointermove', (e) => {
+    const d = G.drag; if (!d) return;
+    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    if (Math.abs(dx) + Math.abs(dy) > 4) { d.moved = true; G.follow = false; G.fly = null; }
+    if (d.moved) { G.cam.x = d.cx - dx / G.cam.zoom; G.cam.y = d.cy - dy / G.cam.zoom; }
+  });
+  canvas.addEventListener('pointerup', (e) => {
+    const d = G.drag; G.drag = null;
+    if (!d || d.moved) return;
+    const r = canvas.getBoundingClientRect();
+    const sx = e.clientX - r.left, sy = e.clientY - r.top;
+    const wx = G.cam.x + (sx - W / 2) / G.cam.zoom, wy = G.cam.y + (sy - H / 2) / G.cam.zoom;
+    if (G.cam.zoom >= 2.5) { G.worker.postMessage({ type: 'pick', x: wx, y: wy, radius: 3 }); return; }
+    // pick the body under the cursor
+    let best = null, bd = 18;
+    for (const b of (G.a ? G.a.bodies : [])) {
+      const p = bodyNow(b);
+      const X = (p.x - G.cam.x) * G.cam.zoom + W / 2, Y = (p.y - G.cam.y) * G.cam.zoom + H / 2;
+      const d2 = Math.hypot(X - sx, Y - sy) - b.r * G.cam.zoom;
+      if (d2 < bd) { bd = d2; best = b; }
+    }
+    if (best) { G.selBody = best.id; G.follow = true; G.picked = null; G.cam.sel = -1; renderPanel(); }
+  });
+  // pinch zoom for touch screens
+  const touches = new Map();
+  canvas.addEventListener('touchstart', (e) => { for (const t of e.changedTouches) touches.set(t.identifier, t); }, { passive: true });
+  canvas.addEventListener('touchmove', (e) => {
+    if (e.touches.length === 2) {
+      const [a, b] = e.touches, pa = touches.get(a.identifier), pb = touches.get(b.identifier);
+      if (pa && pb) {
+        const d0 = Math.hypot(pa.clientX - pb.clientX, pa.clientY - pb.clientY), d1 = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+        if (d0 > 0) G.zoomAt(d1 / d0, (a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
+        G.drag = null;
+      }
+      for (const t of e.touches) touches.set(t.identifier, t);
+    }
+  }, { passive: true });
+  canvas.addEventListener('touchend', (e) => { for (const t of e.changedTouches) touches.delete(t.identifier); }, { passive: true });
+
+  function setSpeed(n) {
+    if (n === 0) { G.speedWas = G.speed || 8; G.paused = true; }
+    else { G.paused = false; G.speed = n; }
+    document.querySelectorAll('[data-speed]').forEach((b) => b.setAttribute('aria-pressed', String(G.paused ? +b.dataset.speed === 0 : +b.dataset.speed === G.speed)));
+  }
+  function setLens(m) {
+    G.cam.mode = m;
+    document.querySelectorAll('[data-lens]').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.lens === m)));
+  }
+  function toggleHelp(on) { const h = $('help'); h.hidden = on === undefined ? !h.hidden : !on; }
+
+  // ---- overlay: names and markers drawn over the particles --------------------------
+  function drawOverlay() {
+    octx.clearRect(0, 0, W, H);
+    if (!G.a) return;
+    const z = G.cam.zoom;
+    octx.font = '12px "Exo 2", system-ui, sans-serif';
+    octx.textBaseline = 'middle';
+    for (const b of G.a.bodies) {
+      const p = bodyNow(b);
+      const X = (p.x - G.cam.x) * z + W / 2, Y = (p.y - G.cam.y) * z + H / 2, R = b.r * z;
+      if (X < -R - 80 || X > W + R + 80 || Y < -R - 40 || Y > H + R + 40) continue;
+      const sel = b.id === G.selBody;
+      if (sel) {
+        octx.strokeStyle = 'rgba(255,210,138,0.85)'; octx.setLineDash([5, 5]); octx.lineWidth = 1.2;
+        octx.beginPath(); octx.arc(X, Y, Math.max(10, R + 8), 0, 6.283); octx.stroke(); octx.setLineDash([]);
+      }
+      if ((b.n >= 150 || sel) && (R < W * 0.6)) {
+        octx.fillStyle = G.shining.has(b.id) ? 'rgba(255,224,170,0.9)' : 'rgba(200,215,255,0.75)';
+        octx.fillText(bodyName(b.id), X + Math.max(8, R) + 6, Y - Math.max(8, R) * 0.4);
+      }
+    }
+    // scale bar
+    const units = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
+    let u = units[0]; for (const v of units) if (v * z < 140) u = v;
+    octx.strokeStyle = 'rgba(200,215,255,0.6)'; octx.lineWidth = 1;
+    const y0 = H - 26, x0 = W - 30 - u * z;
+    octx.beginPath(); octx.moveTo(x0, y0); octx.lineTo(x0 + u * z, y0); octx.moveTo(x0, y0 - 4); octx.lineTo(x0, y0 + 4); octx.moveTo(x0 + u * z, y0 - 4); octx.lineTo(x0 + u * z, y0 + 4); octx.stroke();
+    octx.fillStyle = 'rgba(200,215,255,0.75)'; octx.textAlign = 'right';
+    octx.fillText(`${u} particle widths`, W - 30, y0 - 12);
+    octx.textAlign = 'left';
+  }
+
+  // ---- panels ----------------------------------------------------------------------------------
+  function compBars(counts, total) {
+    const rows = [];
+    for (let z = 1; z < L.NT; z++) {
+      const f = counts[z] / Math.max(1, total); if (f < 0.002) continue;
+      const T = L.TYPES[z];
+      rows.push(`<div class="bar"><span class="bs" style="--c:rgb(${T.rgb.join(',')})">${T.sym}</span><span class="bt"><i style="width:${Math.max(1, f * 100).toFixed(1)}%"></i></span><span class="bv">${(f * 100).toFixed(f < 0.1 ? 1 : 0)}%</span></div>`);
+    }
+    return `<div class="bars">${rows.join('')}</div>`;
+  }
+  function structs(list) {
+    if (!list || !list.length) return '<p class="muted small">No bonded structures yet.</p>';
+    return `<div class="structs">${list.slice(0, 6).map((s) => `<div><code>${esc(s.formula)}</code><span>${s.size} particles · ${fmt(s.count)}×</span></div>`).join('')}</div>`;
+  }
+  function renderPanel() {
+    const el = $('panel'), a = G.a;
+    if (G.picked) {
+      const p = G.picked, T = L.TYPES[p.kind];
+      el.innerHTML = `<h2>${T ? esc(T.name) : 'Empty'} <span class="muted">${T ? T.sym : ''}</span></h2>
+        <p class="sub">Z ${T ? T.Z : 0} · valence ${T ? T.val : 0} · mass ${T ? T.mass.toFixed(3) : 0}</p>
+        <dl class="kv"><dt>Heat</dt><dd>${p.heat.toFixed(3)}</dd><dt>Light out</dt><dd>${p.glow.toFixed(3)}</dd><dt>Speed</dt><dd>${p.speed.toFixed(2)}</dd>
+        <dt>Bonded to</dt><dd>${p.partners.length ? esc(p.partners.join(', ')) : 'nothing'}</dd>
+        <dt>Part of</dt><dd>${p.size > 1 ? `${esc(p.formula)} <span class="muted">(${p.size} particles)</span>` : 'no structure'}</dd></dl>
+        <p class="muted small">Selected particle, highlighted in amber. Esc to clear.</p>`;
       return;
     }
-    const top = 56;
-    const W = A.Surface.W, H = A.Surface.H;
-    const s = G.cellPx || (G.cellPx = A.clamp(Math.round((Hv - top) / 66), 5, 14));
-    const rows = (Hv - top) / s;
-    const want = A.clamp(l.y, rows / 2, H - rows / 2 + 2);
-    G.camY = G.camY === undefined ? want : G.camY + (want - G.camY) * 0.12;
-    const geo = G.surf.draw(ctx, Wv, Hv, f, l.x, G.camY, s, top);
-    // lander
-    const X = Wv / 2, Y = geo.oy + l.y * s;
-    ctx.save(); ctx.translate(X, Y);
-    const u = Math.max(6, s * 0.9);
-    if (l.jet) { ctx.fillStyle = `rgba(160,210,255,${0.5 + Math.random() * 0.5})`; ctx.beginPath(); ctx.moveTo(-u * 0.45, 0); ctx.lineTo(0, u * (1.1 + Math.random())); ctx.lineTo(u * 0.45, 0); ctx.fill(); }
-    ctx.fillStyle = '#eef4ff'; ctx.strokeStyle = '#1b2440'; ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.moveTo(-u, 0); ctx.lineTo(-u * 0.6, -u * 1.3); ctx.lineTo(u * 0.6, -u * 1.3); ctx.lineTo(u, 0); ctx.closePath(); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = '#7fd8ff'; ctx.fillRect(-u * 0.3, -u * 1.05, u * 0.6, u * 0.4);
-    ctx.strokeStyle = '#eef4ff'; ctx.beginPath(); ctx.moveTo(-u * 0.9, 0); ctx.lineTo(-u * 1.2, u * 0.3); ctx.moveTo(u * 0.9, 0); ctx.lineTo(u * 1.2, u * 0.3); ctx.stroke();
-    ctx.restore();
-    // scanner cursor
-    if (G.mouse.in && G.mouse.y > top) {
-      const cx = Math.floor((G.mouse.x - geo.ox) / s), cy = Math.floor((G.mouse.y - geo.oy) / s);
-      if (cy >= 0 && cy < H) G.mouse.cell = cy * W + (((cx % W) + W) % W);
-    } else G.mouse.cell = -1;
-    const show = G.pinned >= 0 ? G.pinned : G.mouse.cell;
-    if (show >= 0) {
-      const cy = (show / W) | 0, cx = show % W;
-      let px = geo.ox + cx * s;
-      while (px < -s) px += geo.span; while (px > Wv) px -= geo.span;
-      ctx.strokeStyle = G.pinned >= 0 ? '#ffd28a' : 'rgba(255,255,255,0.8)'; ctx.lineWidth = 1.5;
-      ctx.strokeRect(px - 1, geo.oy + cy * s - 1, s + 2, s + 2);
-      requestInspect(false);
+    const b = a && G.selBody >= 0 ? a.bodies.find((x) => x.id === G.selBody) : null;
+    if (b) {
+      const shining = G.shining.has(b.id);
+      el.innerHTML = `<h2>${esc(bodyName(b.id))}</h2>
+        <p class="sub">${shining ? 'Shining' : 'Dark'}${b.fusing ? ' · fusing' : ''} · ${fmt(b.n)} particles · radius ${fmt(b.r)}</p>
+        ${compBars(b.comp, b.n)}
+        <dl class="kv"><dt>Heat</dt><dd>${b.heat.toFixed(3)} core · ${b.surfaceHeat.toFixed(3)} outer</dd>
+        <dt>Light out</dt><dd>${fmt(b.lum, 1)}</dd><dt>Bonded</dt><dd>${Math.round((100 * b.bonded) / b.n)}% of particles</dd>
+        <dt>Structures</dt><dd>${fmt(b.distinct)} distinct kinds</dd></dl>
+        ${structs(b.structures)}
+        <p class="row"><button id="p-follow" aria-pressed="${G.follow}">${G.follow ? 'Following' : 'Follow'}</button><button id="p-zoom">Zoom in</button></p>`;
+      $('p-follow').onclick = () => { G.follow = !G.follow; renderPanel(); };
+      $('p-zoom').onclick = () => flyToBody(b, Math.max(3, Math.min(14, Math.min(W, H) / (b.r * 2.2))));
+      return;
     }
-    // where the star stands in this world's sky
-    const sunX = ((f.dayPhase / 6.283185) % 1) * W;
-    let spx = geo.ox + sunX * s; while (spx < 0) spx += geo.span; while (spx > Wv) spx -= geo.span;
-    ctx.fillStyle = 'rgba(255,225,160,0.95)'; ctx.beginPath(); ctx.arc(spx, top + 10, 5, 0, 6.283); ctx.fill();
-    setPrompt('T to take off · B life · H heat · C compounds · click to pin a cell');
+    if (!a) { el.innerHTML = '<h2>Looking…</h2><p class="muted">The instruments are taking their first reading.</p>'; return; }
+    const total = a.alive;
+    el.innerHTML = `<h2>The universe</h2>
+      <p class="sub">${fmt(total)} particles · ${fmt(a.bodies.length)} clumps · ${G.shining.size} shining</p>
+      ${compBars(a.typeCounts, total)}
+      <dl class="kv"><dt>Bonds</dt><dd>${fmt(a.bonds)}</dd><dt>Structures</dt><dd>${fmt(a.structuresDistinct)} distinct kinds</dd>
+      <dt>Largest</dt><dd>${a.largest ? `${a.largest.size} particles (${esc(a.largest.formula)})` : 'none'}</dd>
+      <dt>Fusions</dt><dd>${fmt(a.stats[0])}</dd></dl>
+      ${structs(a.complex.length ? a.complex : a.topStructures)}
+      <p class="muted small">Click a clump to select it. Zoom in far enough and click a particle to inspect it.</p>`;
   }
-
-  let lastPrompt = '';
-  function setPrompt(t) { if (t !== lastPrompt) { lastPrompt = t; $('prompt').textContent = t; $('prompt').hidden = !t; } }
+  let surveyAt = 0;
+  function renderSurvey(force) {
+    const el = $('survey');
+    if (el.hidden || !G.a) return;
+    const now = performance.now(); if (!force && now - surveyAt < 1400) return; surveyAt = now;
+    const rows = G.a.bodies.slice(0, 40);
+    el.innerHTML = `<h2>Clumps</h2><p class="sub">Click one to fly there.</p><table><thead><tr><th>Name</th><th>Particles</th><th>Heat</th><th>Light</th></tr></thead><tbody>${rows.map((b) => `<tr data-id="${b.id}"><td class="${G.shining.has(b.id) ? 'shine' : ''}">${esc(bodyName(b.id))}</td><td>${fmt(b.n)}</td><td>${b.heat.toFixed(2)}</td><td>${fmt(b.lum)}</td></tr>`).join('')}</tbody></table>`;
+  }
+  $('survey').addEventListener('click', (e) => {
+    const tr = e.target.closest('tr[data-id]'); if (!tr || !G.a) return;
+    const b = G.a.bodies.find((x) => x.id === +tr.dataset.id); if (b) flyToBody(b);
+  });
   let topAt = 0;
   function renderTop() {
-    const now = performance.now(); if (now - topAt < 250) return; topAt = now;
-    const U = G.U;
-    $('age').textContent = fmt(U.cosmos.t);
-    $('rate').textContent = G.mode === 'genesis' ? 'forming' : `${fmt(U.stepRate || 0, 1)}× actual`;
-    $('counts').textContent = `${U.cosmos.stars.length} stars · ${U.surf.size} worlds watched`;
+    const now = performance.now(); if (now - topAt < 300) return; topAt = now;
+    $('age').textContent = fmt(simTime());
+    $('rate').textContent = `${fmt(G.stepsPerSec)} steps/s`;
   }
 
-  // ---- title -------------------------------------------------------------------------
-  function readSeed() {
-    const h = (location.hash || '').match(/^#seed(\d+)$/);
-    return h ? +h[1] : (Math.random() * 1e9) | 0;
-  }
-  $('seed').value = readSeed();
-  $('begin').addEventListener('click', () => { const v = parseInt($('seed').value, 10); begin(Number.isFinite(v) ? v >>> 0 : (Math.random() * 1e9) | 0); });
-  $('reseed').addEventListener('click', () => { $('seed').value = (Math.random() * 1e9) | 0; });
-  document.querySelectorAll('[data-warp]').forEach((b) => b.addEventListener('click', () => setWarp(+b.dataset.warp)));
-  document.querySelectorAll('[data-lens]').forEach((b) => b.addEventListener('click', () => setLens(b.dataset.lens)));
-  $('btn-map').addEventListener('click', () => { if (G.mode === 'space') setMap(!G.map); });
-  $('btn-survey').addEventListener('click', () => { G.survey = !G.survey; $('btn-survey').setAttribute('aria-pressed', String(G.survey)); renderSurvey(true); });
-  $('survey').addEventListener('click', (e) => {
-    const tr = e.target.closest('tr[data-id]'); if (!tr) return;
-    const b = G.U.bodyById(+tr.dataset.id); if (!b) return;
-    if (G.mode === 'surface') takeOff();
-    G.ship.target = b; G.ship.auto = true; toast(`Autopilot engaged: ${G.U.nameOf(b)}`);
-  });
-  $('btn-help').addEventListener('click', () => toggleHelp());
-  $('help-close').addEventListener('click', () => toggleHelp(false));
-  $('btn-journal').addEventListener('click', () => setJournal(!G.journalOpen));
-  $('btn-new').addEventListener('click', () => location.reload());
-  // touch / pointer controls
-  document.querySelectorAll('[data-hold]').forEach((b) => {
-    const k = b.dataset.hold;
-    const on = (e) => { e.preventDefault(); G.keys.add(k); }, off = () => G.keys.delete(k);
-    b.addEventListener('pointerdown', on); b.addEventListener('pointerup', off); b.addEventListener('pointerleave', off); b.addEventListener('pointercancel', off);
-  });
-  document.querySelectorAll('[data-tap]').forEach((b) => b.addEventListener('click', () => onKey(b.dataset.tap, { shiftKey: false })));
-  requestAnimationFrame(frame);
+  // ---- title screen --------------------------------------------------------------------------
+  const h = (location.hash || '').match(/^#seed(\d+)$/);
+  $('seed').value = h ? h[1] : String((Math.random() * 1e9) | 0);
+  if (matchMedia('(pointer: coarse)').matches) $('size').value = '65536';
+  $('reseed').onclick = () => { $('seed').value = String((Math.random() * 1e9) | 0); };
+  $('begin').onclick = begin;
+  if (!navigator.gpu) $('status').textContent = 'This browser has no WebGPU. AXIOM needs a current Chrome or Edge, Safari 26 or later, or Firefox 141 or later on Windows.';
+  document.querySelectorAll('[data-speed]').forEach((b) => b.addEventListener('click', () => setSpeed(+b.dataset.speed)));
+  document.querySelectorAll('[data-lens]').forEach((b) => b.addEventListener('click', () => setLens(+b.dataset.lens)));
+  $('btn-survey').onclick = () => { const s = $('survey'); s.hidden = !s.hidden; $('btn-survey').setAttribute('aria-pressed', String(!s.hidden)); renderSurvey(true); };
+  $('btn-journal').onclick = () => { const j = $('journal'); j.hidden = !j.hidden; $('btn-journal').setAttribute('aria-pressed', String(!j.hidden)); };
+  $('btn-help').onclick = () => toggleHelp();
+  $('help-close').onclick = () => toggleHelp(false);
+  $('btn-all').onclick = () => { G.follow = false; G.selBody = -1; G.picked = null; G.cam.sel = -1; G.fly = { x0: G.cam.x, y0: G.cam.y, z0: G.cam.zoom, z1: Math.min(W, H) / (G.sim.HALF * 1.6), x: 0, y: 0, t: 0 }; renderPanel(); };
+  $('btn-new').onclick = () => location.reload();
 })();

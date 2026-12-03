@@ -1,0 +1,47 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>probe</title></head><body style="margin:0;background:#000"><canvas id="c" style="width:900px;height:900px;display:block"></canvas>
+<script src="../src/laws.js"></script><script src="../src/genesis.js"></script><script src="../src/sim.js"></script><script src="../src/observe.js"></script><script src="../src/view.js"></script>
+<script>
+// Headless check: run the law and report what the instruments see.
+window.runProbe = async (opts) => {
+  const out = [];
+  if (opts.G) AXIOM.laws.K.G = opts.G;
+  const sim = await AXIOM.Sim.create(opts.N, opts.seed);
+  window.SIM = sim;
+  const g = AXIOM.genesis({ N: opts.N, seed: opts.seed, half: sim.HALF, clouds: opts.clouds, spread: opts.spread });
+  sim.upload(g);
+  out.push(`placed ${g.count} in ${g.clouds} clouds`);
+  const t0 = performance.now();
+  let done = 0, prev = null;
+  for (const at of opts.reports) {
+    while (done < at) { const k = Math.min(opts.batch || 16, at - done); sim.step(k); done += k; await sim.device.queue.onSubmittedWorkDone(); }
+    const snap = await sim.read(); snap.N = opts.N;
+    const a = AXIOM.observe.analyze(snap, AXIOM.laws.TYPES);
+    const st = Array.from(snap.stats);
+    const top = a.bodies.slice(0, 6).map((b) => `${b.n}p r${b.r.toFixed(0)} heat${b.heat.toFixed(2)}/${b.surfaceHeat.toFixed(2)} lum${b.lum.toFixed(1)} bond${(b.bonded / b.n).toFixed(2)}`).join(' | ');
+    out.push(`step ${done} ${((performance.now() - t0) / 1000).toFixed(0)}s alive ${a.alive} meanHeat ${a.meanHeat.toFixed(3)} types ${a.typeCounts.slice(1).join(',')} fus ${st[0]} bondsMade ${st[1]} broken ${st[2] / 2} esc ${st[3]} prod ${st.slice(5, 13).join(',')} bonds ${a.bonds} structs ${a.structuresDistinct} largest ${a.largest ? a.largest.size + ' ' + a.largest.formula : '-'}`);
+    out.push(`   bodies ${a.bodies.length}: ${top}`);
+    if (a.topStructures.length) out.push(`   structures: ${a.topStructures.slice(0, 5).map((s) => s.formula + '×' + s.count).join(' ')}`);
+    console.log(out[out.length - 3] + '\n' + out[out.length - 2]);
+    window.LAST = a;
+    if (opts.draw) await window.drawShots(a, done);
+  }
+  return out.join('\n');
+};
+
+window.drawShots = async (a, step) => {
+  const c = document.getElementById('c'); c.width = 900; c.height = 900;
+  if (!window.VIEW) window.VIEW = new AXIOM.View(window.SIM, c);
+  const b = a.bodies[0] || { x: 0, y: 0, r: 200 };
+  for (const [name, zoom] of [['wide', 900 / 700], ['body', 900 / Math.max(60, b.r * 3)], ['close', 9]]) {
+    const enc = window.SIM.device.createCommandEncoder();
+    window.VIEW.encode(enc, { x: b.x, y: b.y, zoom, mode: 0, sel: -1, bonds: true }, 900, 900);
+    window.SIM.device.queue.submit([enc.finish()]);
+    const e2 = window.SIM.device.createCommandEncoder();
+    window.VIEW.encodeHalo(e2, { x: b.x, y: b.y, zoom, mode: 0, sel: -1, bonds: true }, 900, 900);
+    window.SIM.device.queue.submit([e2.finish()]);
+    await window.SIM.device.queue.onSubmittedWorkDone();
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    await window.shot(`${step}-${name}`);
+  }
+};
+</script></body></html>
