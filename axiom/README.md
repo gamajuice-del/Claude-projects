@@ -36,11 +36,11 @@ Mass comes from Z and one nuclear binding table.
 * gravity;
 * a soft repulsive core;
 * a weak attraction out to 2.5 particle widths, set by both particles' stickiness;
-* a bond. Two particles with free valence that come close enough become bonded. A bond pulls them to a preferred separation and stores energy set by the difference in their affinities. It breaks if stretched past that energy. Forming and breaking are agreed by both particles.
+* a bond. Two particles with free valence that come close enough become bonded. A bond is an energy well around a preferred separation. Its depth is set by the difference in the two particles' affinities, and it fades smoothly to nothing at its edge. Forming a bond releases the depth of the well as motion of the pair; pulling out of it costs exactly that. Forming is agreed by both particles.
 
 **Fusion.** Two particles whose cores are squeezed together harder than a barrier proportional to Z₁·Z₂ may fuse, with a small chance per step, like tunnelling. They become one particle of type Z₁ + Z₂ and release the mass that vanished as heat. The binding table peaks at Z = 7, so fusing beyond that would cost energy and does not happen.
 
-**Heat and light.** Heat is just how fast a particle moves relative to its neighbours. Hot particles with open space around them radiate. Radiated energy spreads outward and is absorbed by particles that face it, which warms them and pushes them slightly. Nothing moves faster than light.
+**Heat and light.** Heat is just how fast a particle moves relative to its neighbours, or, for a particle with almost no neighbours, relative to the matter flowing around it. When two particles with open space around them meet, part of their relative energy leaves as light. Light spreads outward and is absorbed by particles that face it, which pushes them slightly and warms them. Every exchange of heat acts on a pair of neighbours with equal and opposite pushes: cooling slows a pair's relative motion, and absorbed light and fusion energy arrive as a push between the pair. So heat and light never create momentum or spin. Nothing moves faster than light.
 
 ## What emerged in testing
 
@@ -92,6 +92,7 @@ These are modelling choices made so a browser can run hundreds of thousands of p
 * **Particles that drift past the edge of the simulated region are lost.**
 * **Fusion is chancy.** A deep enough collision only fuses with a small chance per step. Without that, each fusion's energy (twice the barrier) set off its neighbours and whole clouds detonated at once.
 * **Nothing moves faster than light** (10 particle widths per unit time). This doubles as the speed that sets how hard light pushes.
+* **Time advances in small fixed steps** (symplectic Euler). Energy is not conserved exactly, only to within a drift the lab bench measures. Anything with a sudden jump in it pumps energy in through the step size, which is why a bond fades out smoothly instead of snapping.
 * **Instruments only read.** They copy the particles off the GPU every second or two and measure: clumps (connected dense regions), bonded structures (with a shape signature, so identical copies can be counted), heat, light and fusion. Their thresholds decide what gets a journal line, never what happens. The GPU also writes the position of each fusion into a small log for them; nothing in the law reads it.
 
 ## Controls
@@ -118,3 +119,4 @@ These are modelling choices made so a browser can run hundreds of thousands of p
 | `src/game.js`, `index.html` | Camera, panels, journal. |
 | `tools/probe.html`, `tools/probe.js` | Headless runs that print what the instruments see (and can save screenshots). |
 | `tools/bench.html`, `tools/bench.js` | Timing and per-pass profiling. |
+| `tools/matter.html`, `tools/matter.js` | The lab bench: states of matter, energy, momentum and spin checks (`matter-results.json`). |
