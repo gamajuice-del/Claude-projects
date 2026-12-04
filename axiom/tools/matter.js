@@ -47,6 +47,11 @@ const srv = http.createServer((req, res) => {
     let last = null;
     for (const r of rows) { if (!last || r.bonded !== last.bonded || Math.abs(r.E - last.E) > 0.002 || r.st % 20 === 0) console.log(JSON.stringify(r)); last = r; }
   }
+  if (what === 'conserve1') {
+    // one configurable conservation run: node tools/matter.js conserve1 '{"N":8192,"emit":0,"K":{"G":0}}'
+    const rows = await pg.evaluate((o) => window.runConserve(o), Object.assign({ N: 8192, seed: 1, emit: 0, reports: [16, 400, 800] }, dbg || {}));
+    for (const r of rows) console.log(JSON.stringify(r));
+  }
   if (what === 'conserve' || what === 'all') {
     out.conserve = {};
     for (const emit of [0, 20]) {

@@ -1,6 +1,6 @@
-// AXIOM game: the observer. A camera that can travel anywhere and zoom from the
-// whole universe down to single particles, plus instruments and a journal.
-// The observer changes nothing.
+// AXIOM game: the observer. A camera that can travel anywhere in 3D, turn to look
+// from any side and zoom from the whole universe down to single particles, plus
+// instruments and a journal. The observer changes nothing.
 (function () {
   const A = globalThis.AXIOM;
   const L = A.laws;
@@ -25,7 +25,7 @@
 
   const G = {
     sim: null, view: null, worker: null, seed: 0, running: false, paused: false,
-    cam: { x: 0, y: 0, zoom: 0.2, mode: 0, sel: -1, bonds: true },
+    cam: { tx: 0, ty: 0, tz: 0, yaw: 0.6, pitch: 0.42, dist: 900, fov: 0.96, mode: 0, sel: -1, bonds: true },
     speed: -1, maxSteps: 8, stepsPerSec: 0, inflight: 0, frameMs: 16,
     a: null, aAt: 0, aSteps: 0, reading: false, lastRead: 0,
     names: new Map(), selBody: -1, follow: false, picked: null,
@@ -54,8 +54,7 @@
     G.view = new A.View(G.sim, canvas);
     G.worker = new Worker('src/observe-worker.js');
     G.worker.onmessage = onWorker;
-    G.cam.zoom = Math.min(W, H) / (G.sim.HALF * 1.6);
-    G.cam.x = 0; G.cam.y = 0;
+    Object.assign(G.cam, wholeView());
     $('title').hidden = true; $('hud').hidden = false;
     try { location.hash = 'seed' + seed; } catch (e) { /* no hash */ }
     G.running = true;
@@ -129,7 +128,7 @@
     for (let z = 3; z < T.length; z++) if (st[4 + z] > 0) once('forged' + z, `The first ${T[z].name} (${T[z].sym}) has been forged by fusion.`, 'star');
     for (const b of a.bodies) {
       const nm = bodyName(b.id);
-      const dense = b.n / (Math.PI * b.r * b.r) > 0.35;
+      const dense = b.n / (4.18879 * b.r * b.r * b.r) > 0.12;
       if (prev && dense && b.n >= 300) once('body' + b.id, `A dense clump of ${fmt(b.n)} particles has formed: ${nm}.`, 'cosmos');
       // fusing: fusion sites logged by the GPU since the last reading that fall inside this clump
       b.fusing = (b.fusions || 0) >= 3;
@@ -140,7 +139,7 @@
     if (prev) {
       const ids = new Set(a.bodies.map((b) => b.id));
       for (const p of prev.bodies) if (p.n >= 400 && !ids.has(p.id)) {
-        const into = a.bodies.find((b) => Math.hypot(b.x - p.x, b.y - p.y) < b.r + p.r + 20 && b.n > p.n * 0.5);
+        const into = a.bodies.find((b) => Math.hypot(b.x - p.x, b.y - p.y, b.z - p.z) < b.r + p.r + 20 && b.n > p.n * 0.5);
         if (into) log(`${bodyName(p.id)} has merged into ${bodyName(into.id)}.`, 'impact');
       }
     }
@@ -173,45 +172,58 @@
   }
 
   // ---- camera ---------------------------------------------------------------------------
+  // an orbit around a target point: drag turns the view, the wheel moves closer or further
+  const basis = () => A.camBasis(G.cam, W, H);
+  const wholeView = () => ({ tx: 0, ty: 0, tz: 0, dist: (G.sim ? G.sim.HALF : 512) * 1.75 });
   function bodyNow(b) {
     const ds = (G.sim.steps - G.aSteps) * L.K.dt;
-    return { x: b.x + b.vx * ds, y: b.y + b.vy * ds };
+    return { x: b.x + b.vx * ds, y: b.y + b.vy * ds, z: b.z + b.vz * ds };
   }
   function moveCamera(dt) {
-    const k = G.keys, c = G.cam;
-    const sp = (600 / c.zoom) * dt;
-    let moved = false;
-    if (k.has('a') || k.has('arrowleft')) { c.x -= sp; moved = true; }
-    if (k.has('d') || k.has('arrowright')) { c.x += sp; moved = true; }
-    if (k.has('w') || k.has('arrowup')) { c.y -= sp; moved = true; }
-    if (k.has('s') || k.has('arrowdown')) { c.y += sp; moved = true; }
-    if (k.has('q') || k.has('-')) G.zoomAt(Math.exp(-2 * dt), W / 2, H / 2);
-    if (k.has('e') || k.has('=')) G.zoomAt(Math.exp(2 * dt), W / 2, H / 2);
-    if (moved) G.follow = false;
+    const k = G.keys, c = G.cam, B = basis();
+    const sp = c.dist * 0.9 * dt;
+    let mx = 0, my = 0, mz = 0;
+    if (k.has('a')) mx -= 1; if (k.has('d')) mx += 1;
+    if (k.has('w')) mz += 1; if (k.has('s')) mz -= 1;
+    if (k.has('r')) my += 1; if (k.has('f')) my -= 1;
+    if (mx || my || mz) {
+      for (let q = 0; q < 3; q++) c[['tx', 'ty', 'tz'][q]] += (B.right[q] * mx + B.up[q] * my + B.fwd[q] * mz) * sp;
+      G.follow = false; G.fly = null;
+    }
+    if (k.has('arrowleft')) c.yaw -= 1.6 * dt; if (k.has('arrowright')) c.yaw += 1.6 * dt;
+    if (k.has('arrowup')) c.pitch = Math.min(1.5, c.pitch + 1.2 * dt); if (k.has('arrowdown')) c.pitch = Math.max(-1.5, c.pitch - 1.2 * dt);
+    if (k.has('q') || k.has('-')) G.zoomAt(Math.exp(2 * dt), W / 2, H / 2);
+    if (k.has('e') || k.has('=')) G.zoomAt(Math.exp(-2 * dt), W / 2, H / 2);
     if (G.follow && G.a && G.selBody >= 0) {
       const b = G.a.bodies.find((x) => x.id === G.selBody);
-      if (b) { const p = bodyNow(b); c.x += (p.x - c.x) * Math.min(1, dt * 6); c.y += (p.y - c.y) * Math.min(1, dt * 6); }
+      if (b) { const p = bodyNow(b), e = Math.min(1, dt * 6); c.tx += (p.x - c.tx) * e; c.ty += (p.y - c.ty) * e; c.tz += (p.z - c.tz) * e; }
     }
     if (G.fly) {
       const f = G.fly; f.t += dt / 1.2;
       const e = f.t >= 1 ? 1 : 1 - Math.pow(1 - f.t, 3);
-      let tx = f.x, ty = f.y;
-      if (f.body !== undefined && G.a) { const b = G.a.bodies.find((x) => x.id === f.body); if (b) { const p = bodyNow(b); tx = p.x; ty = p.y; } }
-      c.x = f.x0 + (tx - f.x0) * e; c.y = f.y0 + (ty - f.y0) * e;
-      c.zoom = Math.exp(Math.log(f.z0) + (Math.log(f.z1) - Math.log(f.z0)) * e);
+      let tx = f.x, ty = f.y, tz = f.z;
+      if (f.body !== undefined && G.a) { const b = G.a.bodies.find((x) => x.id === f.body); if (b) { const p = bodyNow(b); tx = p.x; ty = p.y; tz = p.z; } }
+      c.tx = f.x0 + (tx - f.x0) * e; c.ty = f.y0 + (ty - f.y0) * e; c.tz = f.z0 + (tz - f.z0) * e;
+      c.dist = Math.exp(Math.log(f.d0) + (Math.log(f.d1) - Math.log(f.d0)) * e);
       if (f.t >= 1) { G.fly = null; if (f.body !== undefined) G.follow = true; }
     }
   }
+  // move closer (f < 1) or further, keeping the point under the cursor where it is
   G.zoomAt = function (f, sx, sy) {
-    const c = G.cam;
-    const wx = c.x + (sx - W / 2) / c.zoom, wy = c.y + (sy - H / 2) / c.zoom;
-    c.zoom = Math.min(60, Math.max(0.03, c.zoom * f));
-    c.x = wx - (sx - W / 2) / c.zoom; c.y = wy - (sy - H / 2) / c.zoom;
+    const c = G.cam, B = basis();
+    const d1 = Math.min(5000, Math.max(2, c.dist * f)), k = 1 - d1 / c.dist;
+    const r = B.ray(sx, sy), t = c.dist / Math.max(0.2, r[0] * B.fwd[0] + r[1] * B.fwd[1] + r[2] * B.fwd[2]);
+    const px = B.eye[0] + r[0] * t, py = B.eye[1] + r[1] * t, pz = B.eye[2] + r[2] * t;
+    c.tx += (px - c.tx) * k; c.ty += (py - c.ty) * k; c.tz += (pz - c.tz) * k;
+    c.dist = d1;
   };
-  function flyToBody(b, zoom) {
+  const flyTo = (x, y, z, d1, body) => { G.fly = { x0: G.cam.tx, y0: G.cam.ty, z0: G.cam.tz, d0: G.cam.dist, d1, x, y, z, body, t: 0 }; };
+  // the distance at which the view shows this many pixels per particle width
+  const distFor = (pxPerUnit) => basis().focal / pxPerUnit;
+  function flyToBody(b, pxPerUnit) {
     G.selBody = b.id; G.follow = false;
-    const z1 = zoom || Math.min(40, Math.max(0.6, Math.min(W, H) / (b.r * 4 + 20)));
-    G.fly = { x0: G.cam.x, y0: G.cam.y, z0: G.cam.zoom, z1, x: b.x, y: b.y, body: b.id, t: 0 };
+    const z1 = pxPerUnit || Math.min(40, Math.max(0.6, Math.min(W, H) / (b.r * 4 + 20)));
+    flyTo(b.x, b.y, b.z, distFor(z1), b.id);
     renderPanel();
   }
 
@@ -225,54 +237,75 @@
     G.keys.add(k);
     if (k === ' ') setSpeed(G.paused ? G.speedWas || -1 : 0);
     if (k === '1') setSpeed(2); if (k === '2') setSpeed(8); if (k === '3') setSpeed(32); if (k === '4') setSpeed(-1);
-    if (k === 'f' && G.selBody >= 0) { G.follow = !G.follow; renderPanel(); }
+    if (k === 'g' && G.selBody >= 0) { G.follow = !G.follow; renderPanel(); }
     if (k === 'b') { G.cam.bonds = !G.cam.bonds; }
     if (k === 'h') setLens(G.cam.mode === 1 ? 0 : 1);
     if (k === 't') setLens(G.cam.mode === 2 ? 0 : 2);
-    if (k === 'm') { G.follow = false; G.fly = { x0: G.cam.x, y0: G.cam.y, z0: G.cam.zoom, z1: Math.min(W, H) / (G.sim.HALF * 1.6), x: 0, y: 0, t: 0 }; }
+    if (k === 'm') { G.follow = false; const w = wholeView(); flyTo(w.tx, w.ty, w.tz, w.dist); }
     if (k === 'escape') { if (!$('help').hidden) toggleHelp(false); else { G.selBody = -1; G.picked = null; G.cam.sel = -1; G.follow = false; renderPanel(); } }
     if (k === '?' || k === '/') toggleHelp();
   });
   addEventListener('keyup', (e) => G.keys.delete(e.key.toLowerCase()));
   addEventListener('blur', () => G.keys.clear());
-  canvas.addEventListener('wheel', (e) => { e.preventDefault(); const r = canvas.getBoundingClientRect(); G.zoomAt(Math.exp(-e.deltaY * 0.0016), e.clientX - r.left, e.clientY - r.top); }, { passive: false });
-  canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); G.drag = { x: e.clientX, y: e.clientY, cx: G.cam.x, cy: G.cam.y, moved: false }; });
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  canvas.addEventListener('wheel', (e) => { e.preventDefault(); const r = canvas.getBoundingClientRect(); G.zoomAt(Math.exp(e.deltaY * 0.0016), e.clientX - r.left, e.clientY - r.top); }, { passive: false });
+  // drag turns the view around its centre; right-drag or shift-drag slides it
+  canvas.addEventListener('pointerdown', (e) => {
+    if (touches.size >= 2) return;
+    canvas.setPointerCapture(e.pointerId);
+    G.drag = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, pan: e.button === 2 || e.shiftKey, moved: false };
+  });
   canvas.addEventListener('pointermove', (e) => {
     const d = G.drag; if (!d) return;
-    const dx = e.clientX - d.x, dy = e.clientY - d.y;
-    if (Math.abs(dx) + Math.abs(dy) > 4) { d.moved = true; G.follow = false; G.fly = null; }
-    if (d.moved) { G.cam.x = d.cx - dx / G.cam.zoom; G.cam.y = d.cy - dy / G.cam.zoom; }
+    if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) > 4) d.moved = true;
+    if (!d.moved) return;
+    const dx = e.clientX - d.lx, dy = e.clientY - d.ly; d.lx = e.clientX; d.ly = e.clientY;
+    const c = G.cam;
+    if (d.pan) {
+      const B = basis(), k = c.dist / B.focal;
+      for (let q = 0; q < 3; q++) c[['tx', 'ty', 'tz'][q]] += (-B.right[q] * dx + B.up[q] * dy) * k;
+      G.follow = false; G.fly = null;
+    } else {
+      c.yaw -= dx * 0.006; c.pitch = Math.max(-1.5, Math.min(1.5, c.pitch + dy * 0.006));
+    }
   });
   canvas.addEventListener('pointerup', (e) => {
     const d = G.drag; G.drag = null;
     if (!d || d.moved) return;
     const r = canvas.getBoundingClientRect();
     const sx = e.clientX - r.left, sy = e.clientY - r.top;
-    const wx = G.cam.x + (sx - W / 2) / G.cam.zoom, wy = G.cam.y + (sy - H / 2) / G.cam.zoom;
-    if (G.cam.zoom >= 2.5) { G.worker.postMessage({ type: 'pick', x: wx, y: wy, radius: 3 }); return; }
-    // pick the body under the cursor
+    const B = basis();
+    if (B.pxPerUnit >= 2.5) {
+      const ray = B.ray(sx, sy);
+      G.worker.postMessage({ type: 'pick', o: B.eye, d: ray, pxk: 1 / B.focal, px: 6 });
+      return;
+    }
+    // pick the clump under the cursor
     let best = null, bd = 18;
     for (const b of (G.a ? G.a.bodies : [])) {
-      const p = bodyNow(b);
-      const X = (p.x - G.cam.x) * G.cam.zoom + W / 2, Y = (p.y - G.cam.y) * G.cam.zoom + H / 2;
-      const d2 = Math.hypot(X - sx, Y - sy) - b.r * G.cam.zoom;
+      const p = bodyNow(b), s2 = B.project(p.x, p.y, p.z); if (!s2) continue;
+      const d2 = Math.hypot(s2[0] - sx, s2[1] - sy) - (b.r * B.focal) / s2[2];
       if (d2 < bd) { bd = d2; best = b; }
     }
     if (best) { G.selBody = best.id; G.follow = true; G.picked = null; G.cam.sel = -1; renderPanel(); }
   });
-  // pinch zoom for touch screens
+  // touch: one finger turns the view, two fingers pinch to zoom and slide
   const touches = new Map();
-  canvas.addEventListener('touchstart', (e) => { for (const t of e.changedTouches) touches.set(t.identifier, t); }, { passive: true });
+  canvas.addEventListener('touchstart', (e) => { for (const t of e.changedTouches) touches.set(t.identifier, { x: t.clientX, y: t.clientY }); if (touches.size >= 2) G.drag = null; }, { passive: true });
   canvas.addEventListener('touchmove', (e) => {
     if (e.touches.length === 2) {
       const [a, b] = e.touches, pa = touches.get(a.identifier), pb = touches.get(b.identifier);
       if (pa && pb) {
-        const d0 = Math.hypot(pa.clientX - pb.clientX, pa.clientY - pb.clientY), d1 = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-        if (d0 > 0) G.zoomAt(d1 / d0, (a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
-        G.drag = null;
+        const d0 = Math.hypot(pa.x - pb.x, pa.y - pb.y), d1 = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+        const r = canvas.getBoundingClientRect();
+        if (d0 > 0 && d1 > 0) G.zoomAt(d0 / d1, (a.clientX + b.clientX) / 2 - r.left, (a.clientY + b.clientY) / 2 - r.top);
+        const B = basis(), k = G.cam.dist / B.focal;
+        const mx = (a.clientX + b.clientX - pa.x - pb.x) / 2, my = (a.clientY + b.clientY - pa.y - pb.y) / 2;
+        for (let q = 0; q < 3; q++) G.cam[['tx', 'ty', 'tz'][q]] += (-B.right[q] * mx + B.up[q] * my) * k;
+        G.drag = null; G.follow = false;
       }
-      for (const t of e.touches) touches.set(t.identifier, t);
     }
+    for (const t of e.touches) touches.set(t.identifier, { x: t.clientX, y: t.clientY });
   }, { passive: true });
   canvas.addEventListener('touchend', (e) => { for (const t of e.changedTouches) touches.delete(t.identifier); }, { passive: true });
 
@@ -291,12 +324,13 @@
   function drawOverlay() {
     octx.clearRect(0, 0, W, H);
     if (!G.a) return;
-    const z = G.cam.zoom;
+    const B = basis();
     octx.font = '12px "Exo 2", system-ui, sans-serif';
     octx.textBaseline = 'middle';
     for (const b of G.a.bodies) {
-      const p = bodyNow(b);
-      const X = (p.x - G.cam.x) * z + W / 2, Y = (p.y - G.cam.y) * z + H / 2, R = b.r * z;
+      const p = bodyNow(b), s2 = B.project(p.x, p.y, p.z);
+      if (!s2) continue;
+      const [X, Y, Z] = s2, R = (b.r * B.focal) / Z;
       if (X < -R - 80 || X > W + R + 80 || Y < -R - 40 || Y > H + R + 40) continue;
       const sel = b.id === G.selBody;
       if (sel) {
@@ -308,14 +342,15 @@
         octx.fillText(bodyName(b.id), X + Math.max(8, R) + 6, Y - Math.max(8, R) * 0.4);
       }
     }
-    // scale bar
+    // scale bar, true at the centre of the view
+    const z = B.pxPerUnit;
     const units = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
     let u = units[0]; for (const v of units) if (v * z < 140) u = v;
     octx.strokeStyle = 'rgba(200,215,255,0.6)'; octx.lineWidth = 1;
     const y0 = H - 26, x0 = W - 30 - u * z;
     octx.beginPath(); octx.moveTo(x0, y0); octx.lineTo(x0 + u * z, y0); octx.moveTo(x0, y0 - 4); octx.lineTo(x0, y0 + 4); octx.moveTo(x0 + u * z, y0 - 4); octx.lineTo(x0 + u * z, y0 + 4); octx.stroke();
     octx.fillStyle = 'rgba(200,215,255,0.75)'; octx.textAlign = 'right';
-    octx.fillText(`${u} particle widths`, W - 30, y0 - 12);
+    octx.fillText(`${u} particle widths, at the centre of view`, W - 30, y0 - 12);
     octx.textAlign = 'left';
   }
 
@@ -394,7 +429,7 @@
   // ---- title screen --------------------------------------------------------------------------
   const h = (location.hash || '').match(/^#seed(\d+)$/);
   $('seed').value = h ? h[1] : String((Math.random() * 1e9) | 0);
-  if (matchMedia('(pointer: coarse)').matches) $('size').value = '65536';
+  if (matchMedia('(pointer: coarse)').matches) $('size').value = '32768';
   $('reseed').onclick = () => { $('seed').value = String((Math.random() * 1e9) | 0); };
   $('begin').onclick = begin;
   if (!navigator.gpu) $('status').textContent = 'This browser has no WebGPU. AXIOM needs a current Chrome or Edge, Safari 26 or later, or Firefox 141 or later on Windows.';
@@ -404,6 +439,6 @@
   $('btn-journal').onclick = () => { const j = $('journal'); j.hidden = !j.hidden; $('btn-journal').setAttribute('aria-pressed', String(!j.hidden)); };
   $('btn-help').onclick = () => toggleHelp();
   $('help-close').onclick = () => toggleHelp(false);
-  $('btn-all').onclick = () => { G.follow = false; G.selBody = -1; G.picked = null; G.cam.sel = -1; G.fly = { x0: G.cam.x, y0: G.cam.y, z0: G.cam.zoom, z1: Math.min(W, H) / (G.sim.HALF * 1.6), x: 0, y: 0, t: 0 }; renderPanel(); };
+  $('btn-all').onclick = () => { G.follow = false; G.selBody = -1; G.picked = null; G.cam.sel = -1; const w = wholeView(); flyTo(w.tx, w.ty, w.tz, w.dist); renderPanel(); };
   $('btn-new').onclick = () => location.reload();
 })();

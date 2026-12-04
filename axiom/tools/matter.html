@@ -4,10 +4,15 @@
 // A lab bench for the one law. Nothing here adds physics: it prepares samples,
 // switches gravity and radiation off (so samples are isolated and keep their
 // energy), runs the real GPU law, and measures what the particles do.
-const L = AXIOM.laws, T = L.TYPES, K0 = Object.assign({}, L.K), NONE = 0xffffffff;
+// Particle record (12 words): pos.xyz kind | vel.xyz glow | heat lum - -
+const L = AXIOM.laws, T = L.TYPES, K0 = Object.assign({}, L.K), NONE = 0xffffffff, PW = 12;
 // put the law's constants back exactly, dropping lab-only keys (the heat bath) a run added
 const resetK = () => { for (const k of Object.keys(L.K)) if (!(k in K0)) delete L.K[k]; Object.assign(L.K, K0); };
-const kindOf = (u, i) => u[i * 8 + 4] & 255, idOf = (u, i) => u[i * 8 + 4] >>> 8;
+const kindOf = (u, i) => u[i * PW + 3] & 255, idOf = (u, i) => u[i * PW + 3] >>> 8;
+const dist = (f, i, j) => Math.hypot(f[j * PW] - f[i * PW], f[j * PW + 1] - f[i * PW + 1], f[j * PW + 2] - f[i * PW + 2]);
+const cellKey = (f, i, C, dx = 0, dy = 0, dz = 0) => (Math.floor(f[i * PW] / C) + dx) + ',' + (Math.floor(f[i * PW + 1] / C) + dy) + ',' + (Math.floor(f[i * PW + 2] / C) + dz);
+const NB27 = []; for (let dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) NB27.push([dx, dy, dz]);
+const gridOf = (f, list, C) => { const g = new Map(); for (const i of list) { const k = cellKey(f, i, C); (g.get(k) || g.set(k, []).get(k)).push(i); } return g; };
 
 function sample(name, mix, heat) { return { name, mix, heat }; }
 function pick(r, mix) { let v = r.float(), t = 1; for (; t < 8; t++) { if (v < (mix[t] || 0)) break; v -= mix[t] || 0; } return t; }
@@ -15,17 +20,16 @@ function pick(r, mix) { let v = r.float(), t = 1; for (; t < 8; t++) { if (v < (
 function bondWell(r, s, B) { const w = Math.sqrt(4 * B / L.K.kbond), y = (r - s) / w; return Math.abs(y) >= 1 ? 0 : -B * (1 - y * y) ** 2; }
 // pair energy of everything in the law except gravity (which is switched off here)
 function pairEnergy(f, u, B, members) {
-  const K = L.K, set = new Set(members), grid = new Map(), C = K.reach;
-  for (const i of members) { const k = Math.floor(f[i * 8] / C) + ',' + Math.floor(f[i * 8 + 1] / C); (grid.get(k) || grid.set(k, []).get(k)).push(i); }
+  const K = L.K, C = K.reach, grid = gridOf(f, members, C);
   let U = 0;
   const bonded = (i, j) => { for (let k = 0; k < 4; k++) if (B[i * 4 + k] === j) { for (let m = 0; m < 4; m++) if (B[j * 4 + m] === i) return true; } return false; };
   for (const i of members) {
-    const cx = Math.floor(f[i * 8] / C), cy = Math.floor(f[i * 8 + 1] / C), ti = kindOf(u, i);
-    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-      const l = grid.get((cx + dx) + ',' + (cy + dy)); if (!l) continue;
+    const ti = kindOf(u, i);
+    for (const [dx, dy, dz] of NB27) {
+      const l = grid.get(cellKey(f, i, C, dx, dy, dz)); if (!l) continue;
       for (const j of l) {
         if (j <= i) continue;
-        const tj = kindOf(u, j), ddx = f[j * 8] - f[i * 8], ddy = f[j * 8 + 1] - f[i * 8 + 1], r = Math.hypot(ddx, ddy);
+        const tj = kindOf(u, j), r = dist(f, i, j);
         if (r > K.reach) continue;
         const s = 0.5 * (T[ti].size + T[tj].size);
         const eps = Math.sqrt(T[ti].stick * T[tj].stick);
@@ -47,31 +51,39 @@ window.runMatter = async (o) => {
   const samples = [];
   for (const [name, mix] of o.materials) for (const h of o.heats) samples.push(sample(name, mix, h));
   const sim = await AXIOM.Sim.create(N, 7);
-  const r = new AXIOM.RNG(11), buf = new ArrayBuffer(N * 32), f = new Float32Array(buf), u = new Uint32Array(buf);
-  const cols = o.heats.length, gap = o.gap || 240;
+  const r = new AXIOM.RNG(11), buf = new ArrayBuffer(N * PW * 4), f = new Float32Array(buf), u = new Uint32Array(buf);
+  // samples sit on a cubic lattice, far enough apart not to meet
+  const side = Math.ceil(Math.cbrt(samples.length)), gap = o.gap || 150;
   let k = 0;
   samples.forEach((s, si) => {
-    const cx = ((si % cols) - (cols - 1) / 2) * gap, cy = (Math.floor(si / cols) - (Math.ceil(samples.length / cols) - 1) / 2) * gap;
+    const cx = ((si % side) - (side - 1) / 2) * gap, cy = ((Math.floor(si / side) % side) - (side - 1) / 2) * gap, cz = (Math.floor(si / (side * side)) - (side - 1) / 2) * gap;
     let meanSize = 0; for (let t = 1; t < 9; t++) meanSize += (s.mix[t] || 0) * T[t].size;
-    const sp = meanSize * 1.04, side = Math.ceil(Math.sqrt(n * 1.3));
-    s.first = k; s.ids = [];
-    let placed = 0, px = 0, py = 0, pm = 0;
-    const start = k;
-    for (let a = 0; a < side * side && placed < n; a++) {
-      const gx = a % side, gy = Math.floor(a / side);
-      const x = (gx - side / 2 + (gy % 2) * 0.5) * sp, y = (gy - side / 2) * sp * 0.866;
-      if (x * x + y * y > (side * sp * 0.5) ** 2 * 0.95) continue;
-      const t = pick(r, s.mix), m = T[t].mass, sd = Math.sqrt(s.heat / m);
-      const o8 = k * 8;
-      f[o8] = cx + x; f[o8 + 1] = cy + y; f[o8 + 2] = r.gauss() * sd; f[o8 + 3] = r.gauss() * sd;
-      u[o8 + 4] = t | (k << 8);
-      px += f[o8 + 2] * m; py += f[o8 + 3] * m; pm += m;
-      s.ids.push(k); k++; placed++;
+    // a ball of a face-centred cubic packing at touching distance
+    const a = (meanSize * 1.04) / Math.SQRT2, R = Math.cbrt((3 * n) / (4 * Math.PI) / (4 / (2 * a) ** 3 * 0.5)) * 1.0;
+    const pts = [], m = Math.ceil(R / a) + 1;
+    for (let gz = -m; gz <= m; gz++) for (let gy = -m; gy <= m; gy++) for (let gx = -m; gx <= m; gx++) {
+      if ((gx + gy + gz) & 1) continue;
+      const x = gx * a, y = gy * a, z = gz * a, d = Math.hypot(x, y, z);
+      pts.push([d, x, y, z]);
     }
-    for (let q = start; q < k; q++) { const m = T[u[q * 8 + 4] & 255].mass; f[q * 8 + 2] -= px / pm; f[q * 8 + 3] -= py / pm; }
-    s.center = [cx, cy]; s.n = placed;
+    pts.sort((p, q) => p[0] - q[0]);
+    s.ids = [];
+    let px = 0, py = 0, pz = 0, pm = 0;
+    const start = k;
+    for (let q = 0; q < n && q < pts.length; q++) {
+      const [, x, y, z] = pts[q];
+      const t = pick(r, s.mix), mm = T[t].mass, sd = Math.sqrt(s.heat / mm);
+      const o8 = k * PW;
+      f[o8] = cx + x; f[o8 + 1] = cy + y; f[o8 + 2] = cz + z;
+      f[o8 + 4] = r.gauss() * sd; f[o8 + 5] = r.gauss() * sd; f[o8 + 6] = r.gauss() * sd;
+      u[o8 + 3] = t | (k << 8);
+      px += f[o8 + 4] * mm; py += f[o8 + 5] * mm; pz += f[o8 + 6] * mm; pm += mm;
+      s.ids.push(k); k++;
+    }
+    for (let q = start; q < k; q++) { f[q * PW + 4] -= px / pm; f[q * PW + 5] -= py / pm; f[q * PW + 6] -= pz / pm; }
+    s.n = k - start;
   });
-  for (let q = k; q < N; q++) { f[q * 8] = 1e9; f[q * 8 + 1] = 1e9; u[q * 8 + 4] = q << 8; }
+  for (let q = k; q < N; q++) { f[q * PW] = 1e9; f[q * PW + 1] = 1e9; f[q * PW + 2] = 1e9; u[q * PW + 3] = q << 8; }
   sim.upload({ parts: buf });
   const done = () => sim.device.queue.onSubmittedWorkDone();
   const run = async (to) => { while (sim.steps < to) { sim.step(Math.min(16, to - sim.steps)); await done(); } };
@@ -82,29 +94,26 @@ window.runMatter = async (o) => {
   const byId = (S) => { const at = new Int32Array(N).fill(-1); for (let i = 0; i < N; i++) if (kindOf(S.u, i)) at[idOf(S.u, i)] = i; return at; };
   const energy = (S, at, s) => {
     const mem = s.ids.map((id) => at[id]).filter((i) => i >= 0);
-    let KE = 0; for (const i of mem) { const m = T[kindOf(S.u, i)].mass; KE += 0.5 * m * (S.f[i * 8 + 2] ** 2 + S.f[i * 8 + 3] ** 2); }
+    let KE = 0; for (const i of mem) { const m = T[kindOf(S.u, i)].mass; KE += 0.5 * m * (S.f[i * PW + 4] ** 2 + S.f[i * PW + 5] ** 2 + S.f[i * PW + 6] ** 2); }
     return KE + pairEnergy(S.f, S.u, S.B, mem);
   };
   await run(o.settle);
   let S = await snap(), at = byId(S);
   samples.forEach((s) => { s.E0 = energy(S, at, s); });
   await run(o.t1);
-  const S1 = await snap(), at1 = byId(S1);
-  // contacts at t1: pairs touching within each sample's main body
+  const S1 = await snap();
+  // contacts at t1: pairs touching within each sample
   const contacts = samples.map(() => []);
   {
-    const C = 2, grid = new Map();
-    for (let i = 0; i < N; i++) { if (!kindOf(S1.u, i)) continue; const key = Math.floor(S1.f[i * 8] / C) + ',' + Math.floor(S1.f[i * 8 + 1] / C); (grid.get(key) || grid.set(key, []).get(key)).push(i); }
-    for (const [key, l] of grid) {
-      const [gx, gy] = key.split(',').map(Number);
-      for (const i of l) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-        const l2 = grid.get((gx + dx) + ',' + (gy + dy)); if (!l2) continue;
-        for (const j of l2) {
-          if (j <= i) continue;
-          const oi = owner[idOf(S1.u, i)], oj = owner[idOf(S1.u, j)]; if (oi < 0 || oi !== oj) continue;
-          const s = 0.5 * (T[kindOf(S1.u, i)].size + T[kindOf(S1.u, j)].size);
-          if (Math.hypot(S1.f[j * 8] - S1.f[i * 8], S1.f[j * 8 + 1] - S1.f[i * 8 + 1]) < 1.3 * s) contacts[oi].push([idOf(S1.u, i), idOf(S1.u, j), s]);
-        }
+    const alive = []; for (let i = 0; i < N; i++) if (kindOf(S1.u, i)) alive.push(i);
+    const C = 2, grid = gridOf(S1.f, alive, C);
+    for (const i of alive) for (const [dx, dy, dz] of NB27) {
+      const l2 = grid.get(cellKey(S1.f, i, C, dx, dy, dz)); if (!l2) continue;
+      for (const j of l2) {
+        if (j <= i) continue;
+        const oi = owner[idOf(S1.u, i)], oj = owner[idOf(S1.u, j)]; if (oi < 0 || oi !== oj) continue;
+        const s = 0.5 * (T[kindOf(S1.u, i)].size + T[kindOf(S1.u, j)].size);
+        if (dist(S1.f, i, j) < 1.3 * s) contacts[oi].push([idOf(S1.u, i), idOf(S1.u, j), s]);
       }
     }
   }
@@ -119,26 +128,22 @@ window.runMatter = async (o) => {
     let broken = 0;
     for (const [a, b, sz] of contacts[si]) {
       const i = at2[a], j = at2[b]; if (i < 0 || j < 0) { broken++; continue; }
-      if (Math.hypot(S2.f[j * 8] - S2.f[i * 8], S2.f[j * 8 + 1] - S2.f[i * 8 + 1]) > 1.6 * sz) broken++;
+      if (dist(S2.f, i, j) > 1.6 * sz) broken++;
     }
     const turnover = contacts[si].length ? broken / contacts[si].length : 1;
     // main body at the end: largest connected group (links under 1.8)
     const mem = s.ids.map((id) => at3[id]).filter((i) => i >= 0);
     const parent = new Map(mem.map((i) => [i, i]));
     const find = (x) => { while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); } return x; };
-    const C = 1.8, grid = new Map();
-    for (const i of mem) { const key = Math.floor(S3.f[i * 8] / C) + ',' + Math.floor(S3.f[i * 8 + 1] / C); (grid.get(key) || grid.set(key, []).get(key)).push(i); }
-    for (const i of mem) {
-      const gx = Math.floor(S3.f[i * 8] / C), gy = Math.floor(S3.f[i * 8 + 1] / C);
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) for (const j of grid.get((gx + dx) + ',' + (gy + dy)) || []) {
-        if (j <= i) continue;
-        if (Math.hypot(S3.f[j * 8] - S3.f[i * 8], S3.f[j * 8 + 1] - S3.f[i * 8 + 1]) < C) { const a = find(i), b = find(j); if (a !== b) parent.set(a, b); }
-      }
+    const C = 1.8, grid = gridOf(S3.f, mem, C);
+    for (const i of mem) for (const [dx, dy, dz] of NB27) for (const j of grid.get(cellKey(S3.f, i, C, dx, dy, dz)) || []) {
+      if (j <= i) continue;
+      if (dist(S3.f, i, j) < C) { const a = find(i), b = find(j); if (a !== b) parent.set(a, b); }
     }
     const sizes = new Map(); for (const i of mem) { const rt = find(i); sizes.set(rt, (sizes.get(rt) || 0) + 1); }
     let mainRoot = -1, main = 0; for (const [rt, c] of sizes) if (c > main) { main = c; mainRoot = rt; }
     let heat = 0, bonded = 0, hn = 0;
-    for (const i of mem) { if (find(i) !== mainRoot) continue; heat += S3.f[i * 8 + 6]; hn++; if (S3.B[i * 4] !== NONE) bonded++; }
+    for (const i of mem) { if (find(i) !== mainRoot) continue; heat += S3.f[i * PW + 8]; hn++; if (S3.B[i * 4] !== NONE) bonded++; }
     const bound = main / s.n;
     const E3 = energy(S3, at3, s);
     const state = bound < 0.5 ? 'gas' : turnover < 0.15 ? 'solid' : turnover > 0.35 ? 'liquid' : 'soft';
@@ -153,19 +158,19 @@ window.runPair = async (o) => {
   resetK(); if (o.dbg) Object.assign(L.K, o.dbg);
   L.K.G = 0; L.K.emit = 0;
   const N = 1024, sim = await AXIOM.Sim.create(N, 1);
-  const buf = new ArrayBuffer(N * 32), f = new Float32Array(buf), u = new Uint32Array(buf);
-  for (let q = 0; q < N; q++) { f[q * 8] = 1e9; f[q * 8 + 1] = 1e9; u[q * 8 + 4] = q << 8; }
+  const buf = new ArrayBuffer(N * PW * 4), f = new Float32Array(buf), u = new Uint32Array(buf);
+  for (let q = 0; q < N; q++) { f[q * PW] = 1e9; f[q * PW + 1] = 1e9; f[q * PW + 2] = 1e9; u[q * PW + 3] = q << 8; }
   const t = o.type, m = T[t].mass;
-  f[0] = -o.r0 / 2; f[1] = 0; f[2] = o.v0 / 2; u[4] = t;
-  f[8] = o.r0 / 2; f[9] = o.yoff || 0; f[10] = -o.v0 / 2; u[12] = t | (1 << 8);
+  f[0] = -o.r0 / 2; f[1] = 0; f[2] = 0; f[4] = o.v0 / 2; u[3] = t;
+  f[PW] = o.r0 / 2; f[PW + 1] = o.yoff || 0; f[PW + 2] = 0; f[PW + 4] = -o.v0 / 2; u[PW + 3] = t | (1 << 8);
   sim.upload({ parts: buf });
   const rows = [];
   for (let st = 0; st < o.steps; st++) {
     const s = await sim.read(); const F = new Float32Array(s.parts), U = new Uint32Array(s.parts), B = new Uint32Array(s.bonds);
-    const at = [-1, -1]; for (let i = 0; i < N; i++) { if (U[i * 8 + 4] & 255) at[U[i * 8 + 4] >>> 8] = i; }
+    const at = [-1, -1]; for (let i = 0; i < N; i++) { if (kindOf(U, i)) at[idOf(U, i)] = i; }
     const [a, b] = at;
-    const KE = 0.5 * m * (F[a * 8 + 2] ** 2 + F[a * 8 + 3] ** 2 + F[b * 8 + 2] ** 2 + F[b * 8 + 3] ** 2);
-    const r = Math.hypot(F[b * 8] - F[a * 8], F[b * 8 + 1] - F[a * 8 + 1]);
+    let KE = 0; for (const q of [a, b]) KE += 0.5 * m * (F[q * PW + 4] ** 2 + F[q * PW + 5] ** 2 + F[q * PW + 6] ** 2);
+    const r = dist(F, a, b);
     const bonded = [0, 1, 2, 3].some((k) => B[a * 4 + k] === b) && [0, 1, 2, 3].some((k) => B[b * 4 + k] === a);
     const sz = T[t].size, eps = T[t].stick, be = L.pairTable[(t * L.NT + t) * 4];
     let Up;
@@ -182,21 +187,35 @@ window.runPair = async (o) => {
 // momentum and spin of a whole collapsing cloud under the full law
 window.runConserve = async (o) => {
   resetK();
-  if (o.emit !== undefined) L.K.emit = o.emit;
   const N = o.N;
+  // the cloud is made under the law's own constants; overrides change only how it then runs
+  const cloud = AXIOM.genesis({ N, seed: o.seed, half: AXIOM.SIM.HALF, clouds: 1, spread: 1 });
+  if (o.emit !== undefined) L.K.emit = o.emit;
+  if (o.K) Object.assign(L.K, o.K);
+  AXIOM.Sim.FAR = o.FAR || 0;
   const sim = await AXIOM.Sim.create(N, o.seed);
-  sim.upload(AXIOM.genesis({ N, seed: o.seed, half: sim.HALF, clouds: 1, spread: 1 }));
+  AXIOM.Sim.FAR = 0;
+  sim.upload(cloud);
   const done = () => sim.device.queue.onSubmittedWorkDone();
   const rows = [];
   for (const at of o.reports) {
     while (sim.steps < at) { sim.step(Math.min(16, at - sim.steps)); await done(); }
     const s = await sim.read(), f = new Float32Array(s.parts), u = new Uint32Array(s.parts);
-    let M = 0, px = 0, py = 0, cx = 0, cy = 0, pabs = 0, alive = 0;
-    for (let i = 0; i < N; i++) { const t = u[i * 8 + 4] & 255; if (!t) continue; const m = T[t].mass; alive++; M += m; px += m * f[i * 8 + 2]; py += m * f[i * 8 + 3]; cx += m * f[i * 8]; cy += m * f[i * 8 + 1]; pabs += m * Math.hypot(f[i * 8 + 2], f[i * 8 + 3]); }
-    cx /= M; cy /= M;
-    let Lz = 0, Labs = 0;
-    for (let i = 0; i < N; i++) { const t = u[i * 8 + 4] & 255; if (!t) continue; const m = T[t].mass, dx = f[i * 8] - cx, dy = f[i * 8 + 1] - cy; Lz += m * (dx * f[i * 8 + 3] - dy * f[i * 8 + 2]); Labs += m * Math.hypot(dx, dy) * Math.hypot(f[i * 8 + 2], f[i * 8 + 3]); }
-    rows.push({ step: sim.steps, alive, mass: +M.toFixed(1), momentum: +Math.hypot(px, py).toFixed(2), momentumScale: +pabs.toFixed(1), spin: +Lz.toFixed(0), spinScale: +Labs.toFixed(0), fusions: s.stats[0] });
+    let M = 0, p = [0, 0, 0], c = [0, 0, 0], pabs = 0, alive = 0;
+    for (let i = 0; i < N; i++) {
+      const t = kindOf(u, i); if (!t) continue; const m = T[t].mass; alive++; M += m;
+      for (let q = 0; q < 3; q++) { p[q] += m * f[i * PW + 4 + q]; c[q] += m * f[i * PW + q]; }
+      pabs += m * Math.hypot(f[i * PW + 4], f[i * PW + 5], f[i * PW + 6]);
+    }
+    c = c.map((v) => v / M);
+    const Lv = [0, 0, 0]; let Labs = 0;
+    for (let i = 0; i < N; i++) {
+      const t = kindOf(u, i); if (!t) continue; const m = T[t].mass, o2 = i * PW;
+      const dx = f[o2] - c[0], dy = f[o2 + 1] - c[1], dz = f[o2 + 2] - c[2], vx = f[o2 + 4], vy = f[o2 + 5], vz = f[o2 + 6];
+      Lv[0] += m * (dy * vz - dz * vy); Lv[1] += m * (dz * vx - dx * vz); Lv[2] += m * (dx * vy - dy * vx);
+      Labs += m * Math.hypot(dx, dy, dz) * Math.hypot(vx, vy, vz);
+    }
+    rows.push({ step: sim.steps, alive, mass: +M.toFixed(1), momentum: +Math.hypot(...p).toFixed(2), momentumScale: +pabs.toFixed(1), spin: +Math.hypot(...Lv).toFixed(0), spinAxis: Lv.map((v) => +(v / Math.hypot(...Lv)).toFixed(4)), spinScale: +Labs.toFixed(0), fusions: s.stats[0] });
   }
   resetK();
   return rows;

@@ -1,11 +1,11 @@
 // AXIOM laws. This file is the entire hand-written description of reality.
 //
-// There is one kind of thing: a particle. A particle has a type, and a type
-// is a handful of numbers. Every particle interacts with every other through
-// one force law (gravity, a soft core, a weak stickiness, and bonds that
-// form and break by energy), and two particles that collide hard enough
-// fuse into one. Hot particles that can see open space give off light; light
-// warms and pushes whatever it falls on.
+// There is one kind of thing: a particle, in three-dimensional space. A
+// particle has a type, and a type is a handful of numbers. Every particle
+// interacts with every other through one force law (gravity, a soft core, a
+// weak stickiness, and bonds that form and break by energy), and two particles
+// that collide hard enough fuse into one. Hot particles that can see open space
+// give off light; light warms and pushes whatever it falls on.
 //
 // Nothing here mentions stars, planets, air, seas, molecules or life. Those
 // words only appear in the instruments that look at the particles.
@@ -40,7 +40,7 @@
   // ---- Constants of the one force law ----------------------------------------
   const K = {
     dt: 0.03,         // time step
-    G: 0.04,          // gravity
+    G: 0.04,          // gravity (falls off as 1/r^2, as light does)
     soft: 4,          // gravity is smoothed over this distance
     krep: 60,         // stiffness of the soft core
     kbond: 30,        // stiffness of a bond
@@ -50,7 +50,8 @@
     barrier: 3.0,     // fusion needs a collision energy above barrier * Z_a * Z_b
     tunnel: 0.03,     // and even then happens with this chance per step of contact
     C2: 500,          // energy per unit of vanished mass
-    emit: 20,         // exposed heat radiates at emit * E^2 per unit time
+    emit: 20,         // encounters between exposed particles radiate part of their energy at this rate
+    open: 32,         // a particle with this many neighbours within reach sees no open space
     lightSpeed: 10,   // nothing moves faster; absorbed light pushes with energy / lightSpeed
   };
 

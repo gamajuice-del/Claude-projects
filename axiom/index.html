@@ -117,15 +117,16 @@ code{font:12px/1.35 "JetBrains Mono",ui-monospace,monospace}
       <button id="reseed" type="button">Random</button>
       <label for="size">Particles</label>
       <select id="size">
+        <option value="32768">32,768</option>
         <option value="65536">65,536</option>
-        <option value="131072">131,072</option>
-        <option value="262144" selected>262,144</option>
+        <option value="131072" selected>131,072</option>
+        <option value="262144">262,144</option>
         <option value="524288">524,288</option>
       </select>
       <button id="begin" type="button">Begin</button>
     </div>
     <p id="status" role="status"></p>
-    <p class="muted small">Runs on your graphics card. On integrated graphics or a laptop, start with 131,072 particles.</p>
+    <p class="muted small">Runs on your graphics card, in three dimensions. On integrated graphics or a laptop, start with 32,768 or 65,536 particles.</p>
     <div class="laws">
       <div><b>What is written down</b>Eight particle types, each just a charge number, a valence, a bonding affinity, a size, a stickiness and how much light it absorbs. One force law between any two particles. Fusion of colliding particles into the type with the summed charge, releasing the mass that disappears. Light from exposed heat.</div>
       <div><b>What is not</b>Stars, planets, surfaces, atmospheres, oceans, compounds, molecules, cells, copying, metabolism. The instruments give names to clumps and structures they find, but the particles don't know those names.</div>
@@ -168,18 +169,19 @@ code{font:12px/1.35 "JetBrains Mono",ui-monospace,monospace}
   <div class="card">
     <h2 id="help-h">How to look around</h2>
     <table>
-      <tr><td>Drag, WASD, arrows</td><td>Travel.</td></tr>
+      <tr><td>Drag, arrows</td><td>Turn the view around its centre.</td></tr>
+      <tr><td>Right-drag, Shift-drag, WASD, R F</td><td>Travel: slide the view, fly forward and back, rise and sink.</td></tr>
       <tr><td>Wheel, Q E, pinch</td><td>Zoom, from the whole universe down to single particles.</td></tr>
-      <tr><td>Click a clump</td><td>Select it and follow it. "Zoom in" takes you down to its surface.</td></tr>
+      <tr><td>Click a clump</td><td>Select it and follow it (G toggles following). "Zoom in" takes you down to its surface.</td></tr>
       <tr><td>Click a particle</td><td>When zoomed in close, inspect one particle and the structure it belongs to.</td></tr>
       <tr><td>Space, 1 2 3 4</td><td>Pause, or run 2, 8 or 32 steps of the law per frame, or 4 for Max: as many as your graphics card fits in each frame.</td></tr>
       <tr><td>H, T, B</td><td>Heat lens, particle-type lens, show or hide bonds.</td></tr>
       <tr><td>M, Whole</td><td>Back out to the whole universe.</td></tr>
     </table>
     <h3>What you are seeing</h3>
-    <p>Each dot is one particle, coloured by its type. Particles that are giving off light glow, from dull red to white as they get hotter. Lines between close particles are bonds. Zoomed out, particles too small to see add up by area, so dense clumps look solid.</p>
+    <p>Each dot is one particle, coloured by its type. Particles that are giving off light glow, from dull red to white as they get hotter. Lines between close particles are bonds. Zoomed out, particles too small to see add up along the line of sight, so dense clumps look solid; up close they are drawn as solid balls.</p>
     <h3>Honest notes</h3>
-    <p>Gravity is summed through a grid pyramid, so it is approximate inside a few particle widths. Light is spread the same way; a particle is shaded by those between it and the source, and the total light absorbed is never allowed to exceed the total emitted. The world is two-dimensional. Particles that drift past the edge of the simulated region are lost.</p>
+    <p>Gravity is summed through a grid pyramid, so it is approximate inside a few particle widths. Light is spread the same way; a particle is shaded by those between it and the source, and the total light absorbed is never allowed to exceed the total emitted. The world is a cube 1,024 particle widths across. Particles that drift past its edge are lost.</p>
     <p><button id="help-close">Close</button></p>
   </div>
 </div>

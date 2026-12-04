@@ -4,10 +4,12 @@
 // Headless check: run the law and report what the instruments see.
 window.runProbe = async (opts) => {
   const out = [];
+  window.PROBE_OPTS = opts;
   if (opts.G) AXIOM.laws.K.G = opts.G;
+  if (opts.K) Object.assign(AXIOM.laws.K, opts.K);
   const sim = await AXIOM.Sim.create(opts.N, opts.seed);
   window.SIM = sim;
-  const g = AXIOM.genesis({ N: opts.N, seed: opts.seed, half: sim.HALF, clouds: opts.clouds, spread: opts.spread });
+  const g = AXIOM.genesis({ N: opts.N, seed: opts.seed, half: sim.HALF, clouds: opts.clouds, spread: opts.spread, size: opts.size });
   sim.upload(g);
   out.push(`placed ${g.count} in ${g.clouds} clouds`);
   const t0 = performance.now();
@@ -31,14 +33,15 @@ window.runProbe = async (opts) => {
 window.drawShots = async (a, step) => {
   const c = document.getElementById('c'); c.width = 900; c.height = 900;
   if (!window.VIEW) window.VIEW = new AXIOM.View(window.SIM, c);
-  const b = a.bodies[0] || { x: 0, y: 0, r: 200 };
-  for (const [name, zoom] of [['wide', 900 / 700], ['body', 900 / Math.max(60, b.r * 3)], ['close', 9]]) {
+  const b = a.bodies[0] || { x: 0, y: 0, z: 0, r: 200 };
+  const o = window.PROBE_OPTS || {};
+  const focal = 900 / (2 * Math.tan(0.48));
+  for (const [name, ppu, x, y, z] of [['wide', 900 / 700, 0, 0, 0], ['body', 900 / Math.max(60, b.r * 3), b.x, b.y, b.z], ['close', 9, b.x, b.y, b.z]]) {
+    const cam = { tx: x, ty: y, tz: z, yaw: o.yaw ?? 0.6, pitch: o.pitch ?? 0.42, dist: focal / ppu, fov: 0.96, mode: o.mode || 0, sel: -1, bonds: true };
     const enc = window.SIM.device.createCommandEncoder();
-    window.VIEW.encode(enc, { x: b.x, y: b.y, zoom, mode: 0, sel: -1, bonds: true }, 900, 900);
+    window.VIEW.encode(enc, cam, 900, 900);
+    window.VIEW.encodeHalo(enc, cam, 900, 900);
     window.SIM.device.queue.submit([enc.finish()]);
-    const e2 = window.SIM.device.createCommandEncoder();
-    window.VIEW.encodeHalo(e2, { x: b.x, y: b.y, zoom, mode: 0, sel: -1, bonds: true }, 900, 900);
-    window.SIM.device.queue.submit([e2.finish()]);
     await window.SIM.device.queue.onSubmittedWorkDone();
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     await window.shot(`${step}-${name}`);

@@ -14,24 +14,29 @@
     return s;
   }
 
-  // snapshot: { parts: ArrayBuffer (8 words each), bonds: ArrayBuffer (4 u32 each), N }
+  // particle record (12 words): pos.xyz kind | vel.xyz glow | heat lum - -
+  const PW = 12;
+  A.PREC = { PW, X: 0, Y: 1, Z: 2, KIND: 3, VX: 4, VY: 5, VZ: 6, GLOW: 7, HEAT: 8, LUM: 9 };
+
+  // snapshot: { parts: ArrayBuffer (12 words each), bonds: ArrayBuffer (4 u32 each), N }
   function analyze(snap, TYPES, prev) {
     const N = snap.N;
     const f = new Float32Array(snap.parts), u = new Uint32Array(snap.parts), B = new Uint32Array(snap.bonds);
+    const kind = (i) => u[i * PW + 3] & 255;
     const mass = TYPES.map((t) => (t ? t.mass : 0));
     const typeCounts = new Array(TYPES.length).fill(0);
     let alive = 0, heatSum = 0, glowSum = 0;
     // ---- clumps: occupied cells joined to their neighbours -------------------------
-    const CS = 3, DENSE = 4; // a clump is a connected region of cells holding at least DENSE particles
-    const cellOf = new Int32Array(N).fill(-1);
+    const CS = 3, DENSE = 8; // a clump is a connected region of cells holding at least DENSE particles
+    const ckey = (cx, cy, cz) => ((cx + 2048) * 4096 + (cy + 2048)) * 4096 + (cz + 2048);
     const cells = new Map();
     for (let i = 0; i < N; i++) {
-      const k = u[i * 8 + 4] & 255; if (!k) continue;
-      alive++; typeCounts[k]++; heatSum += f[i * 8 + 6]; glowSum += f[i * 8 + 5];
-      const cx = Math.floor(f[i * 8] / CS), cy = Math.floor(f[i * 8 + 1] / CS);
-      const key = (cx + 32768) * 65536 + (cy + 32768);
+      const k = kind(i); if (!k) continue;
+      alive++; typeCounts[k]++; heatSum += f[i * PW + 8]; glowSum += f[i * PW + 7];
+      const cx = Math.floor(f[i * PW] / CS), cy = Math.floor(f[i * PW + 1] / CS), cz = Math.floor(f[i * PW + 2] / CS);
+      const key = ckey(cx, cy, cz);
       let c = cells.get(key);
-      if (!c) { c = { key, cx, cy, n: 0, list: [] }; cells.set(key, c); }
+      if (!c) { c = { key, cx, cy, cz, n: 0, list: [] }; cells.set(key, c); }
       c.n++; c.list.push(i);
     }
     const parent = new Map();
@@ -39,9 +44,9 @@
     for (const c of cells.values()) if (c.n >= DENSE) parent.set(c.key, c.key);
     for (const c of cells.values()) {
       if (c.n < DENSE) continue;
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-        if (!dx && !dy) continue;
-        const k2 = (c.cx + dx + 32768) * 65536 + (c.cy + dy + 32768);
+      for (let dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy && !dz) continue;
+        const k2 = ckey(c.cx + dx, c.cy + dy, c.cz + dz);
         const o = cells.get(k2);
         if (o && o.n >= DENSE) { const a = find(c.key), b = find(k2); if (a !== b) parent.set(a, b); }
       }
@@ -57,21 +62,26 @@
     const bodies = [];
     for (const g of groups.values()) {
       if (g.length < 25) continue;
-      const b = { n: g.length, mass: 0, x: 0, y: 0, vx: 0, vy: 0, comp: new Array(TYPES.length).fill(0), heat: 0, lum: 0, bonded: 0, idx: bodies.length };
+      const b = { n: g.length, mass: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, comp: new Array(TYPES.length).fill(0), heat: 0, lum: 0, bonded: 0, idx: bodies.length };
       for (const i of g) {
-        const k = u[i * 8 + 4] & 255, m = mass[k];
-        b.mass += m; b.x += f[i * 8] * m; b.y += f[i * 8 + 1] * m; b.vx += f[i * 8 + 2] * m; b.vy += f[i * 8 + 3] * m;
-        b.comp[k]++; b.heat += f[i * 8 + 6]; b.lum += f[i * 8 + 5];
+        const k = kind(i), m = mass[k], o = i * PW;
+        b.mass += m; b.x += f[o] * m; b.y += f[o + 1] * m; b.z += f[o + 2] * m;
+        b.vx += f[o + 4] * m; b.vy += f[o + 5] * m; b.vz += f[o + 6] * m;
+        b.comp[k]++; b.heat += f[o + 8]; b.lum += f[o + 7];
         if (B[i * 4] !== NONE) b.bonded++;
         bodyOf[i] = b.idx;
       }
-      b.x /= b.mass; b.y /= b.mass; b.vx /= b.mass; b.vy /= b.mass; b.heat /= b.n;
-      let r2 = 0, spin = 0, outerHeat = 0, outerN = 0;
-      for (const i of g) { const dx = f[i * 8] - b.x, dy = f[i * 8 + 1] - b.y; r2 += dx * dx + dy * dy; spin += dx * (f[i * 8 + 3] - b.vy) - dy * (f[i * 8 + 2] - b.vx); }
-      b.r = Math.sqrt(r2 / b.n) * 1.41;
-      for (const i of g) { const dx = f[i * 8] - b.x, dy = f[i * 8 + 1] - b.y; if (dx * dx + dy * dy > b.r * b.r * 0.6) { outerHeat += f[i * 8 + 6]; outerN++; } }
+      b.x /= b.mass; b.y /= b.mass; b.z /= b.mass; b.vx /= b.mass; b.vy /= b.mass; b.vz /= b.mass; b.heat /= b.n;
+      let r2 = 0, Lx = 0, Ly = 0, Lz = 0, outerHeat = 0, outerN = 0;
+      for (const i of g) {
+        const o = i * PW, dx = f[o] - b.x, dy = f[o + 1] - b.y, dz = f[o + 2] - b.z, vx = f[o + 4] - b.vx, vy = f[o + 5] - b.vy, vz = f[o + 6] - b.vz;
+        r2 += dx * dx + dy * dy + dz * dz; Lx += dy * vz - dz * vy; Ly += dz * vx - dx * vz; Lz += dx * vy - dy * vx;
+      }
+      // a uniform ball's rms radius is sqrt(3/5) of its edge
+      b.r = Math.sqrt(r2 / b.n) * 1.29;
+      for (const i of g) { const o = i * PW, dx = f[o] - b.x, dy = f[o + 1] - b.y, dz = f[o + 2] - b.z; if (dx * dx + dy * dy + dz * dz > b.r * b.r * 0.6) { outerHeat += f[o + 8]; outerN++; } }
       b.surfaceHeat = outerN ? outerHeat / outerN : b.heat;
-      b.spin = spin / Math.max(1, r2);
+      b.spin = Math.hypot(Lx, Ly, Lz) / Math.max(1, r2);
       b.members = g;
       bodies.push(b);
     }
@@ -83,17 +93,17 @@
     let bondCount = 0;
     const mutual = (i, j) => { for (let k = 0; k < 4; k++) if (B[j * 4 + k] === i) return true; return false; };
     for (let i = 0; i < N; i++) {
-      if (!(u[i * 8 + 4] & 255)) continue;
+      if (!kind(i)) continue;
       for (let k = 0; k < 4; k++) {
         const j = B[i * 4 + k];
-        if (j === NONE || j <= i || j >= N || !(u[j * 8 + 4] & 255) || !mutual(i, j)) continue;
+        if (j === NONE || j <= i || j >= N || !kind(j) || !mutual(i, j)) continue;
         bondCount++;
         const a = uf(i), b = uf(j); if (a !== b) up[a] = b;
       }
     }
     const comps = new Map();
     for (let i = 0; i < N; i++) {
-      if (!(u[i * 8 + 4] & 255) || B[i * 4] === NONE) continue;
+      if (!kind(i) || B[i * 4] === NONE) continue;
       const root = uf(i);
       let c = comps.get(root); if (!c) comps.set(root, (c = []));
       c.push(i);
@@ -104,8 +114,8 @@
     for (const members of comps.values()) {
       if (members.length < 2) continue;
       const counts = new Array(TYPES.length).fill(0);
-      for (const i of members) counts[u[i * 8 + 4] & 255]++;
-      let label = new Map(members.map((i) => [i, String(u[i * 8 + 4] & 255)]));
+      for (const i of members) counts[kind(i)]++;
+      let label = new Map(members.map((i) => [i, String(kind(i))]));
       for (let round = 0; round < 2; round++) {
         const next = new Map();
         for (const i of members) {
@@ -154,8 +164,8 @@
       let best = null, bd = Infinity;
       for (const p of prevBodies || []) {
         if (used.has(p.id)) continue;
-        const px = p.x + p.vx * dtime, py = p.y + p.vy * dtime;
-        const d = Math.hypot(b.x - px, b.y - py);
+        const px = p.x + p.vx * dtime, py = p.y + p.vy * dtime, pz = p.z + p.vz * dtime;
+        const d = Math.hypot(b.x - px, b.y - py, b.z - pz);
         if (d < Math.max(12, p.r * 1.5 + 6) && d < bd) { bd = d; best = p; }
       }
       if (best) { b.id = best.id; b.born = best.born; used.add(best.id); b.wasLum = best.lum; }
