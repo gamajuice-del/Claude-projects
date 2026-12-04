@@ -1,5 +1,5 @@
 // Lab bench for the law: states of matter and conservation.
-// usage: node tools/matter.js [matter|conserve|all]
+// usage: node tools/matter.js [all|bath|matter|conserve|pair] [overridesJSON] [materialPrefix]
 const { chromium } = require('playwright');
 const http = require('http'); const fs = require('fs'); const path = require('path');
 const root = path.join(__dirname, '..');
@@ -48,10 +48,12 @@ const srv = http.createServer((req, res) => {
     for (const r of rows) { if (!last || r.bonded !== last.bonded || Math.abs(r.E - last.E) > 0.002 || r.st % 20 === 0) console.log(JSON.stringify(r)); last = r; }
   }
   if (what === 'conserve' || what === 'all') {
+    out.conserve = {};
     for (const emit of [0, 20]) {
       const rows = await pg.evaluate((o) => window.runConserve(o), { N: 16384, seed: 1, emit, reports: [16, 400, 800, 1200] });
       console.log(`conservation, radiation ${emit ? 'on' : 'off'}`);
       for (const r of rows) console.log(JSON.stringify(r));
+      out.conserve[emit ? 'radiationOn' : 'radiationOff'] = rows;
     }
   }
   if (!dbg && !only) fs.writeFileSync(path.join(__dirname, 'matter-results.json'), JSON.stringify(out, null, 1));

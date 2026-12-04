@@ -44,20 +44,71 @@ Mass comes from Z and one nuclear binding table.
 
 ## What emerged in testing
 
-These are from headless runs of one 16,384-particle cloud on a software GPU (`node tools/probe.js`). Nothing was written for any of them.
+These are from one headless run of a 16,384-particle cloud on a software GPU, to step 8,000 (`node tools/probe.js '{"N":16384,"seed":1,"clouds":1,"spread":1,"reports":[800,2000,3500,5000,6500,8000],"draw":true}'`). Nothing was written for any of them.
 
 | | |
 |---|---|
-| ![The cloud collapsing and heating](docs/1-collapse.png) | ![A ring with an empty centre](docs/2-ring.png) |
-| Step 800: the cloud collapses. Bonds form (Ae₂, QsAe, KyAe…), and collisions heat it until particles begin to fuse. | Step 2,000: light from the hot, fusing matter pushes outward harder than gravity pulls inward and clears the centre. The ring starts to break into lobes. |
-| ![Four separate bodies](docs/3-fragments.png) | ![One body up close](docs/4-layered-body.png) |
-| Step 3,500: four separate bodies of 2,000 to 3,900 particles orbit one another, linked by thin filaments. | Up close, one body is layered. A core of heavy atoms (Mx red, Xn green, Vy blue, Ky dark), held by a 435-particle bonded network, sits under an envelope of Nobilon and Aether. |
+| ![A web of filaments](docs/1-filaments.png) | ![A ring with an empty centre](docs/2-ring.png) |
+| Step 800: the cloud is still cool and has drawn itself into a web of filaments. Bonds come and go (Ky₃Qs₂Mx₂XnAe₅ is the largest structure). Nothing has fused yet. | Step 2,000: the web has fallen together into a ring. The densest parts are hot enough for the first 81 fusions. |
+| ![Four separate bodies](docs/3-bodies.png) | ![One body up close](docs/4-layered-body.png) |
+| Step 8,000: four round bodies of 2,100 to 2,750 particles, each with a few small companions. | Up close, each body is layered: a hot core of heavy atoms (Maxium red, Xenith green, Vyre blue, Kyrin dark) under a cooler envelope of Nobilon and Aether. |
+
+Fusion inside the bodies keeps them hot for thousands of steps:
+
+| Steps | Fusions in that stretch | Mean heat at the end | Core / outer heat of the four big bodies at the end |
+|---|---|---|---|
+| 0 – 800 | 0 | 0.10 | (no bodies yet) |
+| 800 – 2,000 | 81 | 0.34 | (two clumps, 0.4–0.5 / 0.3–0.5) |
+| 2,000 – 3,500 | 533 | 0.53 | 0.6–0.9 / 0.35–0.55 |
+| 3,500 – 5,000 | 807 | 0.71 | 0.8–1.1 / 0.3–0.55 |
+| 5,000 – 6,500 | 605 | 0.76 | 0.9–1.2 / 0.35–0.6 |
+| 6,500 – 8,000 | 430 | 0.77 | 0.8–1.2 / 0.25–0.5 |
+
+By step 8,000 about a third of the Aether has been burned. Fusion has made 1,745 Nobilon, 665 Kyrin and 46 Vyre.
+
+Before the law was corrected (see "Lab bench" below), the same cloud collapsed by step 800, fused 3,000 times by step 2,000, and was dark by step 3,500. Part of that fast burn was energy that bonding created from nothing.
 
 What did not happen in these runs:
-* **No sustained star.** Fusion peaked and then faded as the clumps radiated heat faster than fusion replaced it; by step 3,500 they were dark. Clouds in the full-size universe are four to eight times larger, with deeper gravity, but I have not been able to run one long enough to see whether they sustain fusion.
+* **No bright star.** The bodies fuse and stay hot, but most of that heat stays inside them: their light output is low, and the fusion rate has been falling slowly since step 5,000. Clouds in the full-size universe are four to eight times larger, with deeper gravity, but I have not been able to run one this long.
+* **No liquids to speak of.** See the lab bench.
 * **Nothing that copies itself.** The bonded structures are networks and small molecules.
 
 The full-size universe (262,144 particles or more) needs a real graphics card, and its performance there is untested.
+
+## Lab bench
+
+`node tools/matter.js` tests the law itself rather than the universe. Results are in [`tools/matter-results.json`](tools/matter-results.json). It asks three questions.
+
+**Is energy conserved?** Each material is sealed in a box with no gravity and no radiation, and its total energy is tracked for 1,600 steps. Under the original law, hot Kyrin and Quarsite lost up to 0.12 energy units per particle, and the Rispha mixture 0.14. Bond formation was the leak. Now no material drifts by more than 0.02 per particle.
+
+**Are momentum and spin conserved?** A whole cloud is run for 1,200 steps and its total momentum and spin are measured. Under the original law, radiation removed 15% of the cloud's spin, because cooling simply slowed each particle down. Now heat moves only between pairs:
+
+| | Momentum | Spin |
+|---|---|---|
+| Radiation off | 1,120 → 1,116 | 5,968,079 → 5,976,309 |
+| Radiation on | 1,120 → 1,095 | 5,968,081 → 5,975,386 |
+
+The remaining change is small against the cloud's total motion (about 54,000 in momentum), and light really does carry some momentum away.
+
+**What states of matter exist?** Each material is held at a set temperature by a heat bath and watched for whether it stays together, and whether its particles keep changing neighbours. The bath is a lab instrument: it is switched on only on the bench and is never part of the universe's law.
+
+Heats tested: 0.01, 0.03, 0.08, 0.15, 0.3, 0.6 and 1.2.
+
+| Material | Solid at | Soft or liquid at | Gas from |
+|---|---|---|---|
+| Aether | 0.01 | 0.03 (soft) | 0.08 |
+| Nobilon | 0.01 | 0.03 (liquid, half of it evaporating) | 0.08 |
+| Kyrin, Vyre, Tazine, Maxium | up to 0.08 | | 0.15 |
+| Quarsite | up to 0.08 | 0.15 (soft) | 0.3 |
+| Xenith | up to 0.03 | 0.08 (soft) | 0.15 |
+| Ae:Vy 2:1, Ithqo mix | 0.01 | 0.03 (soft) | 0.08 |
+| Rispha mix | up to 0.08 | 0.15 (soft) | 0.3 |
+
+Samples right at a boundary can land on either side from one run to the next.
+
+Heat now breaks bonds: in Kyrin gas, the share of particles in bonds falls from 0.9 at heat 0.15 to none at 0.6. Under the original law, Kyrin stayed fully bonded even at heat 1.2. But liquids are marginal. Most materials go straight from solid to gas, and where something in between appears it occupies a narrow band of temperature and is evaporating. Two-dimensional matter has a narrow liquid range in real physics too, and the attraction between particles here is weak next to their bonds.
+
+One measurement is still crude: the heat of a particle in a very thin gas is measured against the average flow of matter in its grid cell, which includes the particle itself, so very thin gas reads cooler than it is. This affects only the heat readout, not the motion.
 
 ## Speed
 
