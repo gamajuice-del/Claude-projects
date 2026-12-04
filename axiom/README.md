@@ -16,7 +16,9 @@ python3 -m http.server 8000
 # open http://localhost:8000
 ```
 
-Choose how many particles to simulate. 131,072 suits a desktop graphics card; on a laptop or integrated graphics start with 32,768 or 65,536. A 3D step costs three to five times as much as a 2D step with the same number of particles. The seed is in the URL (`#seed12345`). The default speed, Max, measures your graphics card and runs as many steps of the law as fit in each frame.
+Choose how many particles to simulate. 131,072 suits a desktop graphics card; on a laptop or integrated graphics start with 32,768 or 65,536. A 3D step costs three to five times as much as a 2D step with the same number of particles. The seed is in the URL (`#seed12345`). The default speed, Max, measures your graphics card and runs as many steps of the law as fit in each frame, starting from one.
+
+If AXIOM says the browser gave it no graphics card, the graphics driver has usually crashed or reset earlier, and the browser has switched WebGPU off until it is restarted. Close every browser window and open it again; if that does not help, check `chrome://gpu`.
 
 ## The whole law
 

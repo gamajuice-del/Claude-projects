@@ -665,8 +665,17 @@ fn lightBalance() {
   class Sim {
     static async create(N, seed, onLog) {
       if (!navigator.gpu) throw new Error('WebGPU is not available in this browser.');
-      const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-      if (!adapter) throw new Error('No WebGPU adapter was found.');
+      // ask for the fast graphics card first, then for any at all
+      let adapter = null;
+      for (const opts of [{ powerPreference: 'high-performance' }, {}, { powerPreference: 'low-power' }]) {
+        try { adapter = await navigator.gpu.requestAdapter(opts); } catch (e) { adapter = null; }
+        if (adapter) break;
+      }
+      if (!adapter) {
+        const e = new Error('no adapter');
+        e.noAdapter = true;
+        throw e;
+      }
       // ask for the card's real buffer limits: the far-field pyramid is large in 3D
       const requiredLimits = {};
       for (const k of ['maxStorageBufferBindingSize', 'maxBufferSize']) if (adapter.limits && adapter.limits[k]) requiredLimits[k] = adapter.limits[k];

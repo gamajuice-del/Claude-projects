@@ -26,7 +26,7 @@
   const G = {
     sim: null, view: null, worker: null, seed: 0, running: false, paused: false,
     cam: { tx: 0, ty: 0, tz: 0, yaw: 0.6, pitch: 0.42, dist: 900, fov: 0.96, mode: 0, sel: -1, bonds: true },
-    speed: -1, maxSteps: 8, stepsPerSec: 0, inflight: 0, frameMs: 16,
+    speed: -1, maxSteps: 1, stepsPerSec: 0, inflight: 0, frameMs: 16,
     a: null, aAt: 0, aSteps: 0, reading: false, lastRead: 0,
     names: new Map(), selBody: -1, follow: false, picked: null,
     journal: [], seen: new Set(), shining: new Set(), structSeen: new Map(), stats0: null,
@@ -44,10 +44,18 @@
     try {
       G.sim = await A.Sim.create(N, seed);
     } catch (e) {
-      $('status').textContent = e.message + ' AXIOM needs WebGPU: a current Chrome or Edge, Safari 26 or later, or Firefox 141 or later on Windows.';
+      $('status').textContent = e.noAdapter
+        ? 'This browser supports WebGPU but did not give AXIOM a graphics card to use. This usually happens after the graphics driver crashed or reset: the browser then switches WebGPU off until it is restarted. Close every browser window (check it is not still running in the system tray) and open AXIOM again. If that does not help, open chrome://gpu and check that WebGPU is hardware accelerated; turning on "Use graphics acceleration when available" in the browser settings or updating the graphics driver usually fixes it.'
+        : e.message + ' AXIOM needs WebGPU: a current Chrome or Edge, Safari 26 or later, or Firefox 141 or later on Windows.';
       $('begin').disabled = false;
       return;
     }
+    // if the graphics card stops responding, say so instead of freezing
+    G.sim.device.lost.then((info) => {
+      if (info.reason === 'destroyed') return;
+      G.running = false;
+      toast('The graphics card stopped responding, so the universe has stopped. Reload the page and choose fewer particles. If AXIOM then reports no graphics card, restart the browser first.', 600000);
+    });
     G.seed = seed;
     const g = A.genesis({ N, seed, half: G.sim.HALF });
     G.sim.upload(g);
