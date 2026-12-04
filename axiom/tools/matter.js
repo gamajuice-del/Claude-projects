@@ -37,10 +37,14 @@ const srv = http.createServer((req, res) => {
     console.log(`states in a heat bath (${((Date.now() - t0) / 1000).toFixed(0)}s)`);
   }
   if (what === 'matter' || what === 'all') {
-    const t0 = Date.now();
-    out.matter = await pg.evaluate((o) => window.runMatter(o), { materials: only ? materials.filter((m) => m[0].startsWith(only)) : materials, heats, perSample: 400, settle: 200, t1: 1000, t2: 1300, t3: 1600, gap: 240, dbg });
+    // sealed samples, one material per run so every sample sits near the middle of the
+    // cube: hot gas that reached its edge would be lost and take its energy with it
+    const t0 = Date.now(); out.matter = [];
+    for (const m of only ? materials.filter((x) => x[0].startsWith(only)) : materials) {
+      const rows = await pg.evaluate((o) => window.runMatter(o), { materials: [m], heats, perSample: 400, settle: 200, t1: 1000, t2: 1300, t3: 1600, gap: 150, N: 8192, dbg });
+      for (const r of rows) { out.matter.push(r); console.log(JSON.stringify(r)); }
+    }
     console.log(`states of matter (${((Date.now() - t0) / 1000).toFixed(0)}s)`);
-    for (const r of out.matter) console.log(JSON.stringify(r));
   }
   if (what === 'pair') {
     const rows = await pg.evaluate((o) => window.runPair(o), Object.assign({ type: 3, r0: 1.4, v0: 0.6, steps: 120 }, dbg || {}));
@@ -61,6 +65,11 @@ const srv = http.createServer((req, res) => {
       out.conserve[emit ? 'radiationOn' : 'radiationOff'] = rows;
     }
   }
-  if (!dbg && !only) fs.writeFileSync(path.join(__dirname, 'matter-results.json'), JSON.stringify(out, null, 1));
+  // sections this run measured replace those in the results file; the rest are kept
+  if (!dbg && !only) {
+    const file = path.join(__dirname, 'matter-results.json');
+    const prev = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+    fs.writeFileSync(file, JSON.stringify(Object.assign(prev, out), null, 1));
+  }
   await b.close(); srv.close();
 });
