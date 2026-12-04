@@ -44,7 +44,7 @@ window.runProfile = async (o) => {
   const P = sim.P, N = o.N, NB = sim.NB, G0 = AXIOM.SIM.G0, wg = (x, k) => Math.ceil(x / k);
   const groups = {
     grid: [[P.clearCounts, wg(NB, 256)], [P.countCells, wg(N, 256)], [P.scanBlocks, NB / 512], [P.scanSums, 1], [P.scatter, wg(N, 256)]],
-    farBuild: [[P.gClear, wg(G0 * G0 * 4, 256)], [P.gDeposit, wg(N, 256)], [P.gConvert, wg(G0 * G0, 256)], ...P.gReduce.map((p, l) => [p, Math.max(1, wg((G0 >> (l + 1)) * (G0 >> (l + 1)), 256))])],
+    farBuild: [[P.gClear, wg(G0 * G0 * 6, 256)], [P.gDeposit, wg(N, 256)], [P.gConvert, wg(G0 * G0, 256)], ...P.gReduce.map((p, l) => [p, Math.max(1, wg((G0 >> (l + 1)) * (G0 >> (l + 1)), 256))])],
     gCellFar: [[P.gCellFar, wg(G0 * G0, 64)]],
     gField: [[P.gField, wg(N, 64)]],
     force: [[P.force, wg(N, 64)]],

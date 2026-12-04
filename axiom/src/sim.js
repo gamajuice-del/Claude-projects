@@ -51,6 +51,11 @@ const OFF_INV: u32 = ${OFF.inv}u;
 const OFF_CF: u32 = ${OFF.cf}u;
 const OFF_SPREAD: u32 = ${OFF.spread}u;
 const OFF_PK: u32 = ${OFF.pk}u;
+const OFF_RAD: u32 = ${OFF.rad}u;
+const OFF_PEND: u32 = ${OFF.pend}u;
+const OFF_PEND2: u32 = ${OFF.pend2}u;
+const OFF_CV: u32 = ${OFF.cv}u;
+const GSTRIDE: u32 = 6u;
 const OFF_FRING: u32 = ${OFF.fring}u;
 const FRING: u32 = ${FRING}u;
 var<private> LOFF: array<u32, ${GLEVELS}> = array<u32, ${GLEVELS}>(${LOFF.map((v) => v + 'u').join(',')});
@@ -64,6 +69,10 @@ const REACH: f32 = ${K.reach.toFixed(3)};
 const EMIT: f32 = ${K.emit};
 const LIGHTSPEED: f32 = ${K.lightSpeed.toFixed(3)};
 const TUNNEL: f32 = ${K.tunnel};
+// lab equipment only (0 in the universe): a heat bath that holds neighbouring pairs near a set heat
+const BATH: f32 = ${(K.bath || 0).toFixed(4)};
+const BATHT: f32 = ${(K.bathT || 0).toFixed(4)};
+
 const GCELL: f32 = ${(2 * HALF / G0).toFixed(4)};
 // neighbour cells are a fraction of the interaction reach; each particle skips the
 // cells whose nearest edge is already out of reach
@@ -92,6 +101,41 @@ fn massOf(k: u32) -> f32 { return T.types[k * 2u].x; }
 fn typ(k: u32) -> u32 { return k & 255u; }
 fn withType(k: u32, t: u32) -> u32 { return (k & 0xffffff00u) | t; }
 fn bucketStart(h: u32) -> u32 { return idx[h] + idx[OFF_BS + h / 512u]; }
+// per-particle values both partners of a pair must agree on (exposure, heat budget per
+// neighbour) are double-buffered: written this step, read by neighbours next step
+fn radBase(par: u32) -> u32 { return OFF_RAD + par * N * 2u; }
+fn radRead(j: u32) -> vec2f { let b = radBase(1u - (idx[OFF_STEP] & 1u)); return vec2f(bitcast<f32>(idx[b + j * 2u]), bitcast<f32>(idx[b + j * 2u + 1u])); }
+fn radWrite(i: u32, v: vec2f) { let b = radBase(idx[OFF_STEP] & 1u); idx[b + i * 2u] = bitcast<u32>(v.x); idx[b + i * 2u + 1u] = bitcast<u32>(v.y); }
+fn pairSeed(i: u32, j: u32) -> u32 { return min(i, j) ^ (max(i, j) * 2654435761u); }
+// A bond is an extra smooth well on top of the free interaction: depth B at the preferred
+// separation s, fading to zero (and zero force) at s +- w. Breaking at its edge is seamless.
+fn bondWidth(B: f32) -> f32 { return sqrt(4.0 * B / KBOND); }
+fn bondWell(r: f32, s: f32, B: f32) -> f32 {
+  let w = bondWidth(B); let y = (r - s) / w;
+  if (abs(y) >= 1.0) { return 0.0; }
+  return -B * (1.0 - y * y) * (1.0 - y * y);
+}
+fn bondWellSlope(r: f32, s: f32, B: f32) -> f32 {
+  let w = bondWidth(B); let y = (r - s) / w;
+  if (abs(y) >= 1.0) { return 0.0; }
+  return 4.0 * B * y * (1.0 - y * y) / w;
+}
+// the potential a non-bonded pair sits in at separation r (core plus stickiness)
+fn freeU(r: f32, s: f32, eps: f32) -> f32 {
+  if (r < s) { return 0.5 * KREP * (s - r) * (s - r) - eps; }
+  if (r >= REACH) { return 0.0; }
+  let x = (r - s) / (REACH - s);
+  return -eps * (1.0 - x * x) * (1.0 - x * x);
+}
+// change a pair's relative speed along the line between them so its relative energy
+// changes by dE (positive adds); returns the change in that speed, or IMPOSSIBLE
+const IMPOSSIBLE: f32 = -1e30;
+fn pairSpeedFor(u: f32, mu: f32, dE: f32) -> f32 {
+  let u2 = u * u + 2.0 * dE / mu;
+  if (u2 < 0.0) { return IMPOSSIBLE; }
+  var sg = -1.0; if (u > 0.0) { sg = 1.0; }
+  return sg * sqrt(u2) - u;
+}
 
 // ---- 1. sort into the neighbour grid ------------------------------------------
 @compute @workgroup_size(256)
@@ -169,18 +213,27 @@ fn rePermute(@builtin(global_invocation_id) g: vec3u) {
   partsOut[k] = parts[src];
   let b = bonds[src];
   bondsOut[k] = vec4u(remap(b.x), remap(b.y), remap(b.z), remap(b.w));
+  // the buffer the last step wrote is the one the next step reads; stage it in the other
+  let par = idx[OFF_STEP] & 1u;
+  let src2 = radBase(par); let tmp = radBase(1u - par);
+  idx[tmp + k * 2u] = idx[src2 + src * 2u]; idx[tmp + k * 2u + 1u] = idx[src2 + src * 2u + 1u];
+  idx[OFF_PEND2 + k] = idx[OFF_PEND + src];
 }
 @compute @workgroup_size(256)
 fn reCopy(@builtin(global_invocation_id) g: vec3u) {
   let k = g.x; if (k >= N) { return; }
   parts[k] = partsOut[k];
   bonds[k] = bondsOut[k];
+  let par = idx[OFF_STEP] & 1u;
+  let to = radBase(par); let tmp = radBase(1u - par);
+  idx[to + k * 2u] = idx[tmp + k * 2u]; idx[to + k * 2u + 1u] = idx[tmp + k * 2u + 1u];
+  idx[OFF_PEND + k] = idx[OFF_PEND2 + k];
 }
 
 // ---- 2. the far field: mass and light summed into a pyramid ----------------------
 @compute @workgroup_size(256)
 fn gClear(@builtin(global_invocation_id) g: vec3u) {
-  if (g.x < G0 * G0 * 4u) { atomicStore(&atom[OFF_GRID + g.x], 0u); }
+  if (g.x < G0 * G0 * GSTRIDE) { atomicStore(&atom[OFF_GRID + g.x], 0u); }
 }
 fn gcellOf(p: vec2f) -> vec2i { return clamp(vec2i(floor((p + vec2f(HALF)) / GCELL)), vec2i(0), vec2i(i32(G0) - 1)); }
 @compute @workgroup_size(256)
@@ -190,7 +243,7 @@ fn deposit(i: u32) -> u32 {
   let p = parts[i];
   if (typ(p.kind) == 0u) { far[i] = vec4f(0.0); return 0u; }
   let c = gcellOf(p.pos);
-  let ci = (u32(c.y) * G0 + u32(c.x)) * 4u;
+  let ci = (u32(c.y) * G0 + u32(c.x)) * GSTRIDE;
   let center = (vec2f(c) + 0.5) * GCELL - vec2f(HALF);
   let m = massOf(typ(p.kind));
   let d = p.pos - center;
@@ -200,6 +253,8 @@ fn deposit(i: u32) -> u32 {
   atomicAdd(&atom[OFF_GRID + ci + 1u], bitcast<u32>(i32(round(m * d.x * 256.0))));
   atomicAdd(&atom[OFF_GRID + ci + 2u], bitcast<u32>(i32(round(m * d.y * 256.0))));
   atomicAdd(&atom[OFF_GRID + ci + 3u], bitcast<u32>(li));
+  atomicAdd(&atom[OFF_GRID + ci + 4u], bitcast<u32>(i32(round(m * p.vel.x * 256.0))));
+  atomicAdd(&atom[OFF_GRID + ci + 5u], bitcast<u32>(i32(round(m * p.vel.y * 256.0))));
   parts[i].lum = 0.0;
   far[i] = vec4f(0.0, 0.0, 0.0, f32(li) / 64.0);
   return u32(min(p.lum * 1000.0, 1e7));
@@ -207,10 +262,14 @@ fn deposit(i: u32) -> u32 {
 @compute @workgroup_size(256)
 fn gConvert(@builtin(global_invocation_id) g: vec3u) {
   let c = g.x; if (c >= G0 * G0) { return; }
-  let m = f32(bitcast<i32>(atomicLoad(&atom[OFF_GRID + c * 4u]))) / 256.0;
-  let sx = f32(bitcast<i32>(atomicLoad(&atom[OFF_GRID + c * 4u + 1u]))) / 256.0;
-  let sy = f32(bitcast<i32>(atomicLoad(&atom[OFF_GRID + c * 4u + 2u]))) / 256.0;
-  let lum = f32(bitcast<i32>(atomicLoad(&atom[OFF_GRID + c * 4u + 3u]))) / 64.0;
+  let m = f32(bitcast<i32>(atomicLoad(&atom[OFF_GRID + c * GSTRIDE]))) / 256.0;
+  let sx = f32(bitcast<i32>(atomicLoad(&atom[OFF_GRID + c * GSTRIDE + 1u]))) / 256.0;
+  let sy = f32(bitcast<i32>(atomicLoad(&atom[OFF_GRID + c * GSTRIDE + 2u]))) / 256.0;
+  let lum = f32(bitcast<i32>(atomicLoad(&atom[OFF_GRID + c * GSTRIDE + 3u]))) / 64.0;
+  let px = f32(bitcast<i32>(atomicLoad(&atom[OFF_GRID + c * GSTRIDE + 4u]))) / 256.0;
+  let py = f32(bitcast<i32>(atomicLoad(&atom[OFF_GRID + c * GSTRIDE + 5u]))) / 256.0;
+  var flow = vec2f(0.0); if (m > 1e-6) { flow = vec2f(px, py) / m; }
+  pyr[OFF_CV + c] = vec4f(flow, 0.0, 0.0);
   let center = (vec2f(f32(c % G0), f32(c / G0)) + 0.5) * GCELL - vec2f(HALF);
   var com = center; if (m > 1e-6) { com = center + vec2f(sx, sy) / m; }
   pyr[c] = vec4f(m, com, lum);
@@ -325,6 +384,7 @@ fn forceOne(i: u32) -> u32 {
   let b = bonds[i];
   var keep = vec4u(NONE);
   var nb = 0u;
+  var dv = vec2f(0.0);     // pushes shared with partners: equal and opposite, along the line between
   for (var k = 0u; k < 4u; k++) {
     let j = b[k];
     if (j == NONE) { continue; }
@@ -337,9 +397,9 @@ fn forceOne(i: u32) -> u32 {
     let r = max(length(d), 1e-4);
     let pr = T.pairs[ti * NT + tq];
     let s = 0.5 * (si + T.types[tq * 2u].y);
-    let w = sqrt(2.0 * pr.x / KBOND);
-    if (pr.x <= 0.0 || r > s + w) { atomicAdd(&atom[OFF_STATS + 2u], 1u); continue; }
-    F += KBOND * (r - s) * d / r;
+    // past the well's edge the bond is gone; its energy there is already zero, so nothing jumps
+    if (pr.x <= 0.0 || r >= s + bondWidth(pr.x)) { atomicAdd(&atom[OFF_STATS + 2u], 1u); continue; }
+    F += bondWellSlope(r, s, pr.x) * d / r;
     if (nb == 0u) { keep.x = j; } else if (nb == 1u) { keep.y = j; } else if (nb == 2u) { keep.z = j; } else { keep.w = j; }
     nb++;
   }
@@ -353,6 +413,8 @@ fn forceOne(i: u32) -> u32 {
   var bestB = NONE; var bestBr = 1e9;
   var bestF = NONE; var bestFd = 0.0;
   let freeI = vali > nb;
+  let myRad = radRead(i);
+  var emitted = 0.0;
   let c = cellOf(p.pos);
   let rel = (p.pos + vec2f(HALF)) - vec2f(c) * CELL;
   var seen: array<u32, 25>; var nseen = 0u;
@@ -389,20 +451,48 @@ fn forceOne(i: u32) -> u32 {
         nAll += 1.0;
         if (dot(d, fdir) > 0.0) { nFront += 1.0; }
         vsum += qvel * Tj0.x; msum += Tj0.x;
+        // heat exchange with this neighbour. Both particles compute the same numbers, so the
+        // pushes are equal and opposite along the line between them: momentum and spin are kept.
+        {
+          let mj = Tj0.x; let mu = mi * mj / (mi + mj);
+          let rhat = d / r;
+          let u = dot(p.vel - qvel, rhat);
+          let ra = radRead(j);
+          // radiation: encounters between exposed particles give off part of their relative energy
+          let erel = 0.5 * mu * u * u;
+          let frac = min(0.5, EMIT * 0.5 * (myRad.x + ra.x) * (1.0 - r / REACH) * erel * DT);
+          var du = u * (sqrt(1.0 - frac) - 1.0);
+          emitted += 0.5 * erel * frac;
+          // heating: absorbed light and released fusion energy arrive as a random push between the pair
+          let budget = myRad.y + ra.y;
+          if (budget > 0.0) {
+            var sg = -1.0; if (rand(pairSeed(i, j), 41u) < 0.5) { sg = 1.0; }
+            du += sg * sqrt(2.0 * budget / mu);
+          }
+          if (BATH > 0.0) {
+            // relax the pair's relative motion along the line toward the bath's heat, with
+            // a symmetric random draw so both partners agree (lab bench only)
+            let a = BATH * (1.0 - r / REACH);
+            let u1 = u + du;
+            let g1 = max(rand(pairSeed(i, j), 53u), 1e-7); let g2 = rand(pairSeed(i, j), 59u);
+            let xi = sqrt(-2.0 * log(g1)) * cos(6.2831853 * g2);
+            du += u1 * (exp(-a) - 1.0) + sqrt(BATHT / mu * (1.0 - exp(-2.0 * a))) * xi;
+          }
+          dv += (mu / mi) * du * rhat;
+        }
         let bonded = keep.x == j || keep.y == j || keep.z == j || keep.w == j;
-        if (bonded) { continue; }
         let pr = T.pairs[ti * NT + tj];
         if (r < s) {
           F -= KREP * (s - r) * d / r;
-          if (pr.z > 0.0 && pr.w > 0.0 && (s - r) > pr.y && (s - r) > bestFd && rand(min(i, j) ^ (max(i, j) * 2654435761u), 29u) < TUNNEL) { bestFd = s - r; bestF = j; }
+          if (!bonded && pr.z > 0.0 && pr.w > 0.0 && (s - r) > pr.y && (s - r) > bestFd && rand(min(i, j) ^ (max(i, j) * 2654435761u), 29u) < TUNNEL) { bestFd = s - r; bestF = j; }
         } else {
           let eps = sqrt(sti * Tj0.w);
           let x = (r - s) / (REACH - s);
           F += eps * 4.0 * x * (1.0 - x * x) / (REACH - s) * d / r;
         }
+        if (bonded) { continue; }
         if (freeI && pr.x > 0.0) {
-          let w = sqrt(2.0 * pr.x / KBOND);
-          if (r < s + w && r < bestBr) {
+          if (r < s + bondWidth(pr.x) && r < bestBr) {
             let bj = bonds[j];
             let cj = u32(bj.x != NONE) + u32(bj.y != NONE) + u32(bj.z != NONE) + u32(bj.w != NONE);
             if (cj < u32(Tj0.z)) { bestBr = r; bestB = j; }
@@ -412,25 +502,28 @@ fn forceOne(i: u32) -> u32 {
     }
   }
 
-  // motion
-  var v = p.vel + (F / mi + fv.xy) * DT;
-  // heat is motion relative to the neighbourhood; exposed heat radiates, light is absorbed
-  let vbar = vsum / msum;
-  var vth = v - vbar;
-  let Eth = 0.5 * mi * dot(vth, vth);
-  let expo = clamp(1.0 - nAll / 8.0, 0.0, 1.0);
-  let emitted = min(0.5 * Eth, EMIT * expo * Eth * Eth * DT);
+  // motion: forces, gravity, then the pair pushes
+  var v = p.vel + (F / mi + fv.xy) * DT + dv;
   // light reaching this particle is shaded by every particle between it and the source,
-  // and light absorbed overall can never exceed light emitted (scale kept by lightBalance)
+  // and light absorbed overall can never exceed light emitted (scale kept by lightBalance).
+  // It pushes the particle along the light; it becomes heat only with neighbours to share it.
   let rawAbs = flen * absorbK * DT * exp(-1.5 * nFront);
   let absorbed = rawAbs * bitcast<f32>(idx[OFF_STEP + 1u]);
-  let Enew = max(Eth - emitted + absorbed, 0.0);
-  if (Eth > 1e-9) { vth = vth * sqrt(Enew / Eth); }
-  else { let a = rand(i, 7u) * 6.2831853; vth = vec2f(cos(a), sin(a)) * sqrt(2.0 * absorbed / mi); }
-  v = vbar + vth + fdir * (absorbed / (mi * LIGHTSPEED));
+  v += fdir * (absorbed / (mi * LIGHTSPEED));
   let sp = length(v);
   if (sp > LIGHTSPEED) { v = v * (LIGHTSPEED / sp); }
   let pos = p.pos + v * DT;
+  // heat budget handed to neighbours next step (absorbed light plus any fusion energy here)
+  var pend = bitcast<f32>(idx[OFF_PEND + i]);
+  var share = 0.0;
+  var tallied = 0.0;
+  if (nAll > 0.0) { share = (absorbed + pend) / nAll; pend = 0.0; tallied = rawAbs; }
+  idx[OFF_PEND + i] = bitcast<u32>(pend);
+  radWrite(i, vec2f(clamp(1.0 - nAll / 8.0, 0.0, 1.0), share));
+  // heat as measured: motion relative to the neighbours, or to the local flow when there are too few
+  var vref = vsum / msum;
+  if (nAll < 2.0) { let gc = gcellOf(p.pos); vref = pyr[OFF_CV + u32(gc.y) * G0 + u32(gc.x)].xy; }
+  let Enew = 0.5 * mi * dot(v - vref, v - vref);
 
   var o: Part;
   o.pos = pos; o.vel = v; o.kind = p.kind;
@@ -444,7 +537,7 @@ fn forceOne(i: u32) -> u32 {
   bondsOut[i] = keep;
   idx[OFF_PROP + i] = bestB;
   idx[OFF_FPROP + i] = bestF;
-  return u32(min(rawAbs * 1000.0, 1e6));
+  return u32(min(tallied * 1000.0, 1e6));
 }
 
 // ---- 4. agreements: a bond or a fusion happens only if both chose each other -------
@@ -461,11 +554,11 @@ fn resolve(@builtin(global_invocation_id) g: vec3u) {
         let pr = T.pairs[typ(p.kind) * NT + typ(q.kind)];
         let prod = u32(pr.z);
         let mi = massOf(typ(p.kind)); let mj = massOf(typ(q.kind)); let mp = massOf(prod);
-        var v = (p.vel * mi + q.vel * mj) / mp;
-        let a = rand(i, 13u) * 6.2831853;
-        v += vec2f(cos(a), sin(a)) * sqrt(2.0 * pr.w / mp);
+        // momentum is kept; the released energy is handed to the neighbours as heat next step
         p.pos = (p.pos * mi + q.pos * mj) / (mi + mj);
-        p.vel = v; p.kind = withType(p.kind, prod); p.heat = p.heat + pr.w;
+        p.vel = (p.vel * mi + q.vel * mj) / mp;
+        p.kind = withType(p.kind, prod); p.heat = p.heat + pr.w;
+        idx[OFF_PEND + i] = bitcast<u32>(bitcast<f32>(idx[OFF_PEND + i]) + pr.w);
         b = vec4u(NONE);
         atomicAdd(&atom[OFF_STATS + 0u], 1u);
         atomicAdd(&atom[OFF_STATS + 4u + prod], 1u);
@@ -482,8 +575,21 @@ fn resolve(@builtin(global_invocation_id) g: vec3u) {
         let fk = idx[OFF_FPROP + bj];
         let partnerFusing = fk != NONE && idx[OFF_FPROP + fk] == bj;
         if (!partnerFusing) {
-          if (b.x == NONE) { b.x = bj; } else if (b.y == NONE) { b.y = bj; } else if (b.z == NONE) { b.z = bj; } else if (b.w == NONE) { b.w = bj; }
-          if (i < bj) { atomicAdd(&atom[OFF_STATS + 1u], 1u); }
+          // the pair drops from its free potential into the bond's well; the difference becomes
+          // motion between them (heat). Both sides compute the same numbers, so both agree.
+          let q = partsOut[bj];
+          let ti = typ(p.kind); let tq = typ(q.kind);
+          let d = q.pos - p.pos; let r = max(length(d), 1e-4);
+          let s = 0.5 * (T.types[ti * 2u].y + T.types[tq * 2u].y);
+          let mi = massOf(ti); let mq = massOf(tq); let mu = mi * mq / (mi + mq);
+          let be = T.pairs[ti * NT + tq].x;
+          let du = pairSpeedFor(dot(p.vel - q.vel, d / r), mu, -bondWell(r, s, be));
+          // still within the bond's reach now (they chose each other a step ago)
+          if (du > IMPOSSIBLE && r < s + bondWidth(be)) {
+            p.vel += (mu / mi) * du * (d / r);
+            if (b.x == NONE) { b.x = bj; } else if (b.y == NONE) { b.y = bj; } else if (b.z == NONE) { b.z = bj; } else if (b.w == NONE) { b.w = bj; }
+            if (i < bj) { atomicAdd(&atom[OFF_STATS + 1u], 1u); }
+          }
         }
       }
     }
@@ -539,11 +645,12 @@ fn lightBalance() {
       const pyrCells = acc;
       const OFF = {};
       OFF.stats = NB; OFF.spread = NB + 32; OFF.fring = OFF.spread + 64 * 16; OFF.grid = OFF.fring + FRING * 2;
-      OFF.cf = pyrCells;
-      const atomWords = OFF.grid + G0 * G0 * 4;
+      OFF.cf = pyrCells; OFF.cv = pyrCells + G0 * G0 * 3;
+      const atomWords = OFF.grid + G0 * G0 * 6;
       OFF.bs = NB; OFF.rank = NB + 1024; OFF.cell = OFF.rank + N; OFF.sorted = OFF.cell + N; OFF.prop = OFF.sorted + N; OFF.fprop = OFF.prop + N; OFF.step = OFF.fprop + N;
       OFF.cnt = OFF.step + 4; OFF.inv = OFF.cnt + NB; OFF.pk = OFF.inv + N;
-      const idxWords = OFF.pk + N * 4;
+      OFF.rad = OFF.pk + N * 4; OFF.pend = OFF.rad + N * 4; OFF.pend2 = OFF.pend + N;
+      const idxWords = OFF.pend2 + N;
       this.OFF = OFF; this.GLEVELS = GLEVELS;
       const code = wgsl({ N, NB, HALF: this.HALF, GLEVELS, LOFF, OFF, SUB: this.SUB });
       const module = dev.createShaderModule({ code });
@@ -564,7 +671,7 @@ fn lightBalance() {
       this.far = mk(N * 16, S.STORAGE);
       this.atom = mk(atomWords * 4, S.STORAGE | S.COPY_SRC | S.COPY_DST);
       this.idx = mk(idxWords * 4, S.STORAGE | S.COPY_DST);
-      this.pyr = mk((pyrCells + G0 * G0 * 3) * 16, S.STORAGE);
+      this.pyr = mk((pyrCells + G0 * G0 * 4) * 16, S.STORAGE);
 
       const entries = [this.tables, this.parts, this.partsOut, this.bonds, this.bondsOut, this.far, this.atom, this.idx, this.pyr];
       this.layout = dev.createBindGroupLayout({
@@ -614,7 +721,7 @@ fn lightBalance() {
         run(P.scatter, wg(N, 256));
         if (far) {
           run(P.lightBalance, 1);
-          run(P.gClear, wg(G0 * G0 * 4, 256));
+          run(P.gClear, wg(G0 * G0 * 6, 256));
           run(P.gDeposit, wg(N, 256));
           run(P.gConvert, wg(G0 * G0, 256));
           for (let l = 1; l < this.GLEVELS; l++) run(P.gReduce[l - 1], Math.max(1, wg((G0 >> l) * (G0 >> l), 256)));

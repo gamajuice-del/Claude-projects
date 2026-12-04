@@ -4,6 +4,8 @@ const { chromium } = require('playwright');
 const http = require('http'); const fs = require('fs'); const path = require('path');
 const root = path.join(__dirname, '..');
 const what = process.argv[2] || 'all';
+const dbg = process.argv[3] ? JSON.parse(process.argv[3]) : undefined;
+const only = process.argv[4];
 const pure = (z) => { const m = new Array(9).fill(0); m[z] = 1; return m; };
 const mix = (o) => { const m = new Array(9).fill(0); let s = 0; for (const k in o) s += o[k]; for (const k in o) m[+k] = o[k] / s; return m; };
 const materials = [
@@ -25,11 +27,25 @@ const srv = http.createServer((req, res) => {
   pg.on('console', (m) => { if (m.type() === 'error') console.log('console:', m.text()); });
   await pg.goto(`http://localhost:${srv.address().port}/tools/matter.html`);
   const out = {};
+  if (what === 'bath' || what === 'all') {
+    // states of matter in a heat bath: every material held at each heat in turn
+    const t0 = Date.now(); out.bath = [];
+    for (const h of heats) {
+      const rows = await pg.evaluate((o) => window.runMatter(o), { materials, heats: [h], perSample: 400, settle: 400, t1: 1000, t2: 1300, t3: 1600, gap: 200, N: 8192, bathT: h, bath: 0.05 });
+      for (const r of rows) { r.bathT = h; out.bath.push(r); console.log(JSON.stringify(r)); }
+    }
+    console.log(`states in a heat bath (${((Date.now() - t0) / 1000).toFixed(0)}s)`);
+  }
   if (what === 'matter' || what === 'all') {
     const t0 = Date.now();
-    out.matter = await pg.evaluate((o) => window.runMatter(o), { materials, heats, perSample: 400, settle: 200, t1: 1000, t2: 1300, t3: 1600, gap: 240 });
+    out.matter = await pg.evaluate((o) => window.runMatter(o), { materials: only ? materials.filter((m) => m[0].startsWith(only)) : materials, heats, perSample: 400, settle: 200, t1: 1000, t2: 1300, t3: 1600, gap: 240, dbg });
     console.log(`states of matter (${((Date.now() - t0) / 1000).toFixed(0)}s)`);
     for (const r of out.matter) console.log(JSON.stringify(r));
+  }
+  if (what === 'pair') {
+    const rows = await pg.evaluate((o) => window.runPair(o), Object.assign({ type: 3, r0: 1.4, v0: 0.6, steps: 120 }, dbg || {}));
+    let last = null;
+    for (const r of rows) { if (!last || r.bonded !== last.bonded || Math.abs(r.E - last.E) > 0.002 || r.st % 20 === 0) console.log(JSON.stringify(r)); last = r; }
   }
   if (what === 'conserve' || what === 'all') {
     for (const emit of [0, 20]) {
@@ -38,6 +54,6 @@ const srv = http.createServer((req, res) => {
       for (const r of rows) console.log(JSON.stringify(r));
     }
   }
-  fs.writeFileSync(path.join(__dirname, 'matter-results.json'), JSON.stringify(out, null, 1));
+  if (!dbg && !only) fs.writeFileSync(path.join(__dirname, 'matter-results.json'), JSON.stringify(out, null, 1));
   await b.close(); srv.close();
 });

@@ -5,11 +5,14 @@
 // switches gravity and radiation off (so samples are isolated and keep their
 // energy), runs the real GPU law, and measures what the particles do.
 const L = AXIOM.laws, T = L.TYPES, K0 = Object.assign({}, L.K), NONE = 0xffffffff;
+// put the law's constants back exactly, dropping lab-only keys (the heat bath) a run added
+const resetK = () => { for (const k of Object.keys(L.K)) if (!(k in K0)) delete L.K[k]; Object.assign(L.K, K0); };
 const kindOf = (u, i) => u[i * 8 + 4] & 255, idOf = (u, i) => u[i * 8 + 4] >>> 8;
 
 function sample(name, mix, heat) { return { name, mix, heat }; }
 function pick(r, mix) { let v = r.float(), t = 1; for (; t < 8; t++) { if (v < (mix[t] || 0)) break; v -= mix[t] || 0; } return t; }
 
+function bondWell(r, s, B) { const w = Math.sqrt(4 * B / L.K.kbond), y = (r - s) / w; return Math.abs(y) >= 1 ? 0 : -B * (1 - y * y) ** 2; }
 // pair energy of everything in the law except gravity (which is switched off here)
 function pairEnergy(f, u, B, members) {
   const K = L.K, set = new Set(members), grid = new Map(), C = K.reach;
@@ -25,14 +28,10 @@ function pairEnergy(f, u, B, members) {
         const tj = kindOf(u, j), ddx = f[j * 8] - f[i * 8], ddy = f[j * 8 + 1] - f[i * 8 + 1], r = Math.hypot(ddx, ddy);
         if (r > K.reach) continue;
         const s = 0.5 * (T[ti].size + T[tj].size);
-        if (bonded(i, j)) {
-          const be = L.pairTable[(ti * L.NT + tj) * 4];
-          U += 0.5 * K.kbond * (r - s) ** 2 - be;
-        } else {
-          const eps = Math.sqrt(T[ti].stick * T[tj].stick);
-          if (r < s) U += 0.5 * K.krep * (s - r) ** 2 - eps;
-          else { const x = (r - s) / (K.reach - s); U += -eps * (1 - x * x) ** 2; }
-        }
+        const eps = Math.sqrt(T[ti].stick * T[tj].stick);
+        if (r < s) U += 0.5 * K.krep * (s - r) ** 2 - eps;
+        else { const x = (r - s) / (K.reach - s); U += -eps * (1 - x * x) ** 2; }
+        if (bonded(i, j)) U += bondWell(r, s, L.pairTable[(ti * L.NT + tj) * 4]);
       }
     }
   }
@@ -40,8 +39,11 @@ function pairEnergy(f, u, B, members) {
 }
 
 window.runMatter = async (o) => {
+  resetK();
+  if (o.dbg) Object.assign(L.K, o.dbg);
   L.K.G = 0; L.K.emit = 0;  // isolate the samples: no gravity between them, no radiation out of them
-  const N = 32768, n = o.perSample || 400;
+  if (o.bathT !== undefined) { L.K.bath = o.bath || 0.05; L.K.bathT = o.bathT; }
+  const N = o.N || 32768, n = o.perSample || 400;
   const samples = [];
   for (const [name, mix] of o.materials) for (const h of o.heats) samples.push(sample(name, mix, h));
   const sim = await AXIOM.Sim.create(N, 7);
@@ -142,13 +144,44 @@ window.runMatter = async (o) => {
     const state = bound < 0.5 ? 'gas' : turnover < 0.15 ? 'solid' : turnover > 0.35 ? 'liquid' : 'soft';
     out.push({ material: s.name, startHeat: s.heat, state, bound: +bound.toFixed(2), turnover: +turnover.toFixed(2), heat: +(hn ? heat / hn : 0).toFixed(3), bonded: +(hn ? bonded / hn : 0).toFixed(2), E0: +s.E0.toFixed(2), Eend: +E3.toFixed(2), Edrift: +((E3 - s.E0) / s.n).toFixed(4) });
   });
-  Object.assign(L.K, K0);
+  resetK();
   return out;
+};
+
+// two particles alone: total energy every step through bonding, vibration and breaking
+window.runPair = async (o) => {
+  resetK(); if (o.dbg) Object.assign(L.K, o.dbg);
+  L.K.G = 0; L.K.emit = 0;
+  const N = 1024, sim = await AXIOM.Sim.create(N, 1);
+  const buf = new ArrayBuffer(N * 32), f = new Float32Array(buf), u = new Uint32Array(buf);
+  for (let q = 0; q < N; q++) { f[q * 8] = 1e9; f[q * 8 + 1] = 1e9; u[q * 8 + 4] = q << 8; }
+  const t = o.type, m = T[t].mass;
+  f[0] = -o.r0 / 2; f[1] = 0; f[2] = o.v0 / 2; u[4] = t;
+  f[8] = o.r0 / 2; f[9] = o.yoff || 0; f[10] = -o.v0 / 2; u[12] = t | (1 << 8);
+  sim.upload({ parts: buf });
+  const rows = [];
+  for (let st = 0; st < o.steps; st++) {
+    const s = await sim.read(); const F = new Float32Array(s.parts), U = new Uint32Array(s.parts), B = new Uint32Array(s.bonds);
+    const at = [-1, -1]; for (let i = 0; i < N; i++) { if (U[i * 8 + 4] & 255) at[U[i * 8 + 4] >>> 8] = i; }
+    const [a, b] = at;
+    const KE = 0.5 * m * (F[a * 8 + 2] ** 2 + F[a * 8 + 3] ** 2 + F[b * 8 + 2] ** 2 + F[b * 8 + 3] ** 2);
+    const r = Math.hypot(F[b * 8] - F[a * 8], F[b * 8 + 1] - F[a * 8 + 1]);
+    const bonded = [0, 1, 2, 3].some((k) => B[a * 4 + k] === b) && [0, 1, 2, 3].some((k) => B[b * 4 + k] === a);
+    const sz = T[t].size, eps = T[t].stick, be = L.pairTable[(t * L.NT + t) * 4];
+    let Up;
+    if (r < sz) Up = 0.5 * L.K.krep * (sz - r) ** 2 - eps;
+    else if (r < L.K.reach) { const x = (r - sz) / (L.K.reach - sz); Up = -eps * (1 - x * x) ** 2; } else Up = 0;
+    if (bonded) Up += bondWell(r, sz, be);
+    rows.push({ st, r: +r.toFixed(4), bonded, KE: +KE.toFixed(5), U: +Up.toFixed(5), E: +(KE + Up).toFixed(5) });
+    sim.step(1); await sim.device.queue.onSubmittedWorkDone();
+  }
+  resetK();
+  return rows;
 };
 
 // momentum and spin of a whole collapsing cloud under the full law
 window.runConserve = async (o) => {
-  Object.assign(L.K, K0);
+  resetK();
   if (o.emit !== undefined) L.K.emit = o.emit;
   const N = o.N;
   const sim = await AXIOM.Sim.create(N, o.seed);
@@ -165,7 +198,7 @@ window.runConserve = async (o) => {
     for (let i = 0; i < N; i++) { const t = u[i * 8 + 4] & 255; if (!t) continue; const m = T[t].mass, dx = f[i * 8] - cx, dy = f[i * 8 + 1] - cy; Lz += m * (dx * f[i * 8 + 3] - dy * f[i * 8 + 2]); Labs += m * Math.hypot(dx, dy) * Math.hypot(f[i * 8 + 2], f[i * 8 + 3]); }
     rows.push({ step: sim.steps, alive, mass: +M.toFixed(1), momentum: +Math.hypot(px, py).toFixed(2), momentumScale: +pabs.toFixed(1), spin: +Lz.toFixed(0), spinScale: +Labs.toFixed(0), fusions: s.stats[0] });
   }
-  Object.assign(L.K, K0);
+  resetK();
   return rows;
 };
 </script></body></html>
