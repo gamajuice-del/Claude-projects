@@ -55,7 +55,7 @@ export class Economy {
   /** quality: 0 lob, 1 normal, 2 perfect. fuse: material multiplier */
   place({ quality = 1, fuse = 1, rng = Math.random } = {}) {
     this.combo++; this.comboT = this.comboTime; this.s.bestCombo = Math.max(this.s.bestCombo, this.combo); const gold = rng() < this.luck || this.frenzy > 0, q = [0.6, 1, 2][quality], g = gold ? 10 * (1 + this.relic('gold')) * (this.frenzy > 0 ? 0.4 : 1) : 1, n = rng() < this.twin ? 2 : 1, m = this.comboMul * q * g * fuse * n; const h = this.brick * m * this.health, sh = this.shellPer * Math.pow(m, 0.8);
-    this.add(h); this.s.shells += sh; this.s.bricks += n; if (quality === 2) this.s.perfects++; this.s.integrity = Math.min(1, this.s.integrity + 0.03); let full = false; if (this.frenzy <= 0) { this.meter += (quality === 2 ? 0.055 : 0.03) * (1 + this.relic('fill')); if (this.meter >= 1) { this.meter = 0; this.frenzy = this.frenzyLen; full = true; } } return { h, shells: sh, gold, twin: n > 1, frenzy: full, mult: m };
+    this.add(h); this.s.shells += sh; this.s.bricks += n; if (quality === 2) this.s.perfects++; this.s.integrity = Math.min(1, this.s.integrity + 0.03); let full = false; if (this.frenzy <= 0) { this.meter += (quality === 2 ? 0.036 : 0.02) * (1 + this.relic('fill')); if (this.meter >= 1) { this.meter = 0; this.frenzy = this.frenzyLen; full = true; } } return { h, shells: sh, gold, twin: n > 1, frenzy: full, mult: m };
   }
   module() { this.s.modules++; this.s.allModules++; const h = this.brick * 5 * this.comboMul * this.health, sh = this.shellPer * 6; this.add(h); this.s.shells += sh; return { h, shells: sh }; }
   add(h) { this.s.H += h; this.s.runBest = Math.max(this.s.runBest, this.s.H); this.s.best = Math.max(this.s.best, this.s.H); }
@@ -68,7 +68,7 @@ export class Economy {
   dustCost() { return 2 + Math.floor(this.s.known * 1.5); }
   discover() { const c = this.dustCost(); if (this.s.dust < c) return null; this.s.dust -= c; return planet(this.s.known++); }
   canTravel(i) { return i < this.s.known && this.s.allPearls + this.pearlGain >= planet(i).cost; }
-  molt(to) { const g = this.pearlGain; if (!g || !this.canTravel(to)) return 0; const s = this.s; s.pearls += g; s.allPearls += g; s.molts++; s.planet = to; s.H = 0.2; s.runBest = 0.2; s.shells = 0; s.modules = 0; s.zones = 0; s.bosses = {}; s.integrity = 1; s.up = {}; const k = this.pk('start'); if (k) { s.up.str = 6 * k; s.up.crew = 2 * k; } this.combo = 0; this.meter = 0; this.frenzy = 0; this.cache(); return g; }
+  molt(to) { const g = this.pearlGain; if (!g || !this.canTravel(to)) return 0; const s = this.s; s.pearls += g; s.allPearls += g; s.molts++; s.planet = to; s.H = 0.2; s.runBest = 0.2; s.shells = 0; s.modules = 0; s.zones = 0; s.bosses = {}; s.q = null; s.integrity = 1; s.up = {}; const k = this.pk('start'); if (k) { s.up.str = 6 * k; s.up.crew = 2 * k; } this.combo = 0; this.meter = 0; this.frenzy = 0; this.cache(); return g; }
   rollRelic(minR = 0, rng = Math.random) { const w = [60, 28, 10, 2], L = RELICS.filter((r) => r.rarity >= minR); let t = L.reduce((a, r) => a + w[r.rarity] / L.filter((x) => x.rarity === r.rarity).length, 0) * rng(); for (const r of L) { t -= w[r.rarity] / L.filter((x) => x.rarity === r.rarity).length; if (t <= 0) return this.gain(r); } return this.gain(L[0]); }
   gain(r) { this.s.relic[r.id] = (this.s.relic[r.id] || 0) + 1; this.cache(); return r; }
 }

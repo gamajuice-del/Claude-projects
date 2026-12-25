@@ -63,7 +63,8 @@ export class Sky {
   /** alt in metres (true castle altitude) */
   update(dt, alt, spaceK, deep, px) {
     const P = this.pal, u = this.u; if (!P) return; this.time = (this.time + dt / this.dayLen) % 1; const ang = (this.time - 0.25) * Math.PI * 2; let el = Math.sin(ang); // night passes faster
-    if (el < -0.1) this.time = (this.time + dt / this.dayLen * 0.9) % 1; const tilt = 0.5; const sx = Math.cos(ang), sun = this._sun ??= new THREE.Vector3(); sun.set(sx * 0.82 + 0.16, el, -tilt * (0.75 + 0.25 * Math.abs(sx))).normalize(); if (spaceK > 0) { this._sp ??= new THREE.Vector3(0.55, 0.42, -0.72).normalize(); sun.lerp(this._sp, spaceK).normalize(); } const e = this.sunEl = sun.y;
+    if (el < -0.1) this.time = (this.time + dt / this.dayLen * 0.9) % 1; const tilt = 0.5; const sx = Math.cos(ang), sun = this._sun ??= new THREE.Vector3(); sun.set(sx * 0.86 + 0.14, el, lerp(-tilt * 0.8, tilt * 1.15, smooth(0.12, 0.6, el))).normalize(); // sets over the sea, shines from behind you at noon
+    if (spaceK > 0) { this._sp ??= new THREE.Vector3(0.55, 0.42, -0.72).normalize(); sun.lerp(this._sp, spaceK).normalize(); } const e = this.sunEl = sun.y;
     const day = smooth(-0.1, 0.22, e), gold = (1 - smooth(0.06, 0.42, e)) * smooth(-0.16, 0.04, e), w = this.weather, night = 1 - day; U.uNight.value = night * (1 - spaceK * 0.0);
     const zen = U.uZen.value.set(P.zen).lerp(this._t[0].set(P.nzen ?? 0x070d26), night), hor = U.uHor.value.set(P.hor).lerp(this._t[0].set(P.nhor ?? 0x1c2f55), night); hor.lerp(this._t[0].set(P.gold ?? 0xffa866), gold * 0.72); zen.lerp(this._t[0].set(P.gzen ?? 0x5a6fb8), gold * 0.45); if (w > 0) { const g = this._t[0].set(0x7c8b99).multiplyScalar(0.25 + 0.75 * day); hor.lerp(g, w * 0.75); zen.lerp(g, w * 0.7); }
     U.uGlow.value.set(P.glow ?? 0xffb86a).multiplyScalar((0.5 + gold * 1.3) * (1 - w * 0.85) * smooth(-0.2, 0.02, e));

@@ -15,8 +15,9 @@ export class Interact {
   pick(ray, { tip = null, tol = 0.05, skip = null } = {}) {
     let best = null, bs = 1e9; const v = this.v;
     for (const p of this.G.ui.panels) { const h = p.hit(ray); if (h && h.btn) { best = { type: 'panel', pos: h.point, dist: h.dist, btn: h.btn, panel: p, key: p.id + h.btn.id }; bs = -0.2; } else if (h && h.dist < 4 && bs > 0.02) { best = { type: 'wall', pos: h.point, dist: h.dist, key: null }; bs = 0.02; } }
+    const wall = best && !tip ? best.dist + 0.1 : 1e9; // nothing behind a panel can be picked through it
     for (const t of this.list()) {
-      if (skip && skip(t)) continue; v.subVectors(t.pos, ray.origin); const d = v.length(); if (d < 0.05) continue; const c = v.dot(ray.direction) / d; if (c < 0.3 && !tip) continue;
+      if (skip && skip(t)) continue; v.subVectors(t.pos, ray.origin); const d = v.length(); if (d < 0.05 || d > wall) continue; const c = v.dot(ray.direction) / d; if (c < 0.3 && !tip) continue;
       const a = Math.max(0, Math.acos(clamp(c, -1, 1)) - Math.atan(t.r / d)); let s = a + d * 0.0012 + (t.type === 'altar' ? 0.03 : t.type === 'foe' ? -0.02 : 0); if (a > tol) s = 1e9; if (tip && t.type !== 'altar') { const q = tip.distanceTo(t.pos) - t.r; if (q < 0.2) s = Math.min(s, -0.1 + q * 0.2); }
       if (s < bs) { bs = s; best = { type: t.type, pos: t.pos, dist: d, ref: t.ref, t, key: t.ref ?? t }; }
     } return best;

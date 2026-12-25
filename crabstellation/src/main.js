@@ -65,7 +65,7 @@ function insert(moved) { return new Promise((res) => { show('insert', true); let
 function turnHint() { if (innerWidth < innerHeight && $('insert').hidden) insert(true); }
 function menu() { if (!playing) return; playing = false; G.running = false; G.busy = true; G.save(); G.setMode('touch'); G.ui.hint(null); document.body.classList.remove('play', 'vr'); $('menu').classList.remove('off'); $('go-vr').querySelector('b').textContent = 'Continue in a VR headset'; $('go-touch').querySelector('b').textContent = 'Continue in my hand'; cam?.close(); G.handsOn = false; wake?.release?.(); document.exitFullscreen?.().catch(() => {}); resize(); }
 on('go-vr', 'click', () => play('vr')); on('go-touch', 'click', () => play('touch')); on('gear', 'click', menu);
-on('h-shop', 'click', () => { if (G.spot === 'yard') G.lookAt(G.ui.shopPos()); }); on('h-map', 'click', () => G.travel.openMap()); on('h-blast', 'click', () => G.input.blast()); on('h-back', 'click', () => { const y = G.director.spots.find((s) => s.id === 'yard'); G.director.go(y); });
+on('h-shop', 'click', () => { if (G.spot === 'yard') G.lookAt(G.ui.shopPos()); }); on('h-map', 'click', () => G.travel.openMap(true)); on('h-blast', 'click', () => G.input.blast()); on('h-back', 'click', () => { const y = G.director.spots.find((s) => s.id === 'yard'); G.director.go(y); });
 document.addEventListener('visibilitychange', async () => { if (!G) return; if (document.hidden) { G.save(); G.audio.c?.suspend?.(); } else { G.last = undefined; G.audio.c?.resume?.(); if (playing) try { wake = await navigator.wakeLock?.request('screen'); } catch { /* optional */ } } }); addEventListener('pagehide', () => G?.save());
 
 /* ---------------------------------------------------------------- touch, mouse, keys, gamepad */
