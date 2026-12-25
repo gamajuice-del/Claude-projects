@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Crabstellation</title>
+<meta name="claude:search" content="A 3D game for phones, in a VR headset or held in the hand with a 360 degree view. You are a crab on a painterly beach and build a sand castle that grows until it leaves the planet. The phone camera tracks your real hands and turns them into claws that scoop, build, throw and punch. It is an incremental game with upgrades, raiders, bosses, treasure and new worlds.">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#2b78cf">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="css/ui.css">
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
+</head>
+<body>
+<canvas id="view" aria-label="The game world"></canvas>
+
+<div id="hud">
+  <div class="top">
+    <div class="tall"><b id="h-height">20 cm</b><span id="h-rate"></span></div>
+    <div class="track"><i id="h-bar"></i></div>
+    <span id="h-zone"></span>
+  </div>
+  <div class="purse"><svg viewBox="-12 -12 24 24" aria-hidden="true"><path d="M0 9C-13 2-9-9 0-9S13 2 0 9ZM0 9V-9M0 9-5.5-7M0 9 5.5-7"/></svg><b id="h-shells">0</b><em id="h-combo"></em></div>
+  <div class="tide" aria-label="Golden Tide meter"><i id="h-meter"></i></div>
+  <div id="h-boss"><span id="h-bname"></span><div class="track"><i id="h-bbar"></i></div></div>
+  <p id="h-quest"></p>
+  <button id="h-back" type="button"></button>
+  <div class="side">
+    <button id="h-shop" type="button">Shop</button>
+    <button id="h-map" type="button">Map</button>
+    <button id="h-blast" type="button">Blast</button>
+  </div>
+</div>
+<div id="toast" role="status"><b></b><span></span></div>
+<button id="gear" type="button" aria-label="Menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h14"/></svg></button>
+
+<main id="menu">
+  <div class="title">
+    <h1>Crabstellation</h1>
+    <p id="lede">You are a small crab with a very large plan. Build one sand castle until it reaches space, then keep going.</p>
+  </div>
+  <div class="start">
+    <button id="go-vr" class="big" type="button"><b>Play in a VR headset</b><span>Phone in a headset, camera side uncovered</span></button>
+    <button id="go-touch" class="big alt" type="button"><b>Play in my hand</b><span>Turn around to look, tap to build</span></button>
+    <div class="row"><button id="go-hands" type="button">Test my hands</button><button id="go-set" type="button">Settings</button></div>
+    <p id="status" role="status">Waking up the beach</p>
+    <div class="track" id="load"><i></i></div>
+  </div>
+</main>
+
+<section id="settings" class="sheet" hidden>
+  <header><h2>Settings</h2><button class="close" type="button" data-close>Done</button></header>
+  <label>Headset<select id="s-headset"></select></label>
+  <label>Lens distance <output id="o-sep"></output><input id="s-sep" type="range" min="54" max="72" step="0.5"></label>
+  <label>Picture size <output id="o-fov"></output><input id="s-fov" type="range" min="38" max="58" step="1"></label>
+  <label>Picture quality<select id="s-quality"><option value="low">Smooth</option><option value="mid">Balanced</option><option value="high">Beautiful</option></select></label>
+  <label>Hand camera<select id="s-cam"><option value="environment">Back camera</option><option value="user">Front camera</option><option value="off">Off, use instinct claws</option></select></label>
+  <label class="check"><input id="s-sound" type="checkbox"> Sound and music</label>
+  <label class="check"><input id="s-knock" type="checkbox"> Knock on the headset to click</label>
+  <div class="row"><button id="s-centre" type="button">Recentre view</button><button id="s-reset" type="button">Erase my save</button></div>
+</section>
+
+<section id="hands" class="sheet" hidden>
+  <header><h2>Test my hands</h2><button class="close" type="button" data-close>Done</button></header>
+  <div class="cam"><canvas id="handview" width="640" height="480"></canvas><p id="hand-msg">Starting the camera</p></div>
+  <ul id="hand-list"><li id="hl">Left hand: not seen yet</li><li id="hr">Right hand: not seen yet</li><li id="hq">Light: checking</li></ul>
+  <p>Hold both hands about 40 cm in front of the camera. Close a fist to grab, open it to let go. The picture stays on this phone.</p>
+</section>
+
+<section id="insert" hidden>
+  <h2 id="in-title">Turn your phone sideways</h2>
+  <p id="in-text"></p>
+  <b id="in-count"></b>
+  <button id="in-skip" type="button">Start now</button>
+</section>
+<noscript>This game needs JavaScript.</noscript>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

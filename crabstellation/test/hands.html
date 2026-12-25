@@ -1,0 +1,11 @@
+<!DOCTYPE html><meta charset="utf-8"><title>Hand tracking bench</title><meta name="viewport" content="width=device-width"><style>body{font:14px system-ui;background:#123;color:#fff}canvas{width:100%;max-width:640px;background:#000}</style>
+<button id="go">Start camera</button> <span id="s"></span><br><canvas id="c" width="640" height="480"></canvas><pre id="o"></pre>
+<script type="module">
+import { HandCamera } from '../src/hands/camera.js'; import { HandSystem } from '../src/hands/solver.js';
+const sys = window.sys = new HandSystem(), g = c.getContext('2d'); window.log = []; let last = null;
+const cam = window.cam = new HandCamera({ onResult: (r, t) => { last = r; Object.assign(sys, cam.fov()); sys.ingest(r, t, performance.now() / 1000); }, onStatus: (k, v) => { s.textContent = k + ' ' + (v?.toFixed?.(2) ?? v); window.status = [k, v]; } });
+go.onclick = async () => { await cam.open('environment'); await cam.loadModel(new URLSearchParams(location.search).get('d') || undefined); };
+let p = performance.now(); (function loop() { requestAnimationFrame(loop); const n = performance.now(), dt = Math.min(0.1, (n - p) / 1000); p = n; sys.setHead([0, 0, 0, 1], n / 1000); sys.update(n / 1000, dt); g.drawImage(cam.video, 0, 0, 640, 480);
+ sys.hands.forEach((h, i) => { const q = sys.project(h.pos); if (q) { g.fillStyle = i ? '#f40' : '#0af'; g.globalAlpha = h.tracked ? 1 : 0.4; g.beginPath(); g.arc((q[0] + 1) * 320, (1 - q[1]) * 240, 14, 0, 7); g.fill(); g.globalAlpha = 1; } });
+ log.push({ t: n / 1000, h: sys.hands.map((h) => ({ s: h.state, p: h.pos.map((x) => +x.toFixed(3)), o: +h.m.open.toFixed(2), g: +h.m.grip.toFixed(2), pt: +h.m.point.toFixed(2), c: h.grip.closed })), n: last?.hands.map((x) => x.label + x.score.toFixed(2)) }); o.textContent = JSON.stringify({ ...log.at(-1), ms: cam.ms.toFixed(1), stats: sys.stats }, null, 1); })();
+</script>
