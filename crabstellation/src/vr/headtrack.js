@@ -8,7 +8,9 @@ export class HeadTracker {
   screenAngle() { return (screen.orientation?.angle ?? window.orientation ?? 0) * D; }
   /** Must be called from a tap: iOS only then allows the permission sheet. */
   async start() {
-    const need = [window.DeviceMotionEvent, window.DeviceOrientationEvent].filter((E) => typeof E?.requestPermission === 'function'); for (const E of need) { try { if ((await E.requestPermission()) !== 'granted') return false; } catch { return false; } }
+    // Ask for both at once, inside the tap. A refusal is not final: some browsers say no here yet still send readings,
+    // so listen anyway and let the first reading decide.
+    await Promise.allSettled([window.DeviceOrientationEvent, window.DeviceMotionEvent].filter((E) => typeof E?.requestPermission === 'function').map((E) => { try { return E.requestPermission(); } catch (e) { return Promise.reject(e); } }));
     if (this.on) return this.wait(); this.on = true; const euler = (e) => { if (e.alpha === null || e.beta === null) return; if (this.src === 'sensor') return; this.src = 'orientation'; _e.set(e.beta * D, e.alpha * D, -e.gamma * D, 'YXZ'); this.feed(this._t ??= new Q().setFromEuler(_e), _e); };
     window.addEventListener('deviceorientation', euler); window.addEventListener('devicemotion', (e) => this.motion(e));
     try { if ('RelativeOrientationSensor' in window) { const s = new RelativeOrientationSensor({ frequency: 60, referenceFrame: 'device' }); s.addEventListener('reading', () => { this.src = 'sensor'; this.feedQ(this._s ??= new Q(), s.quaternion); }); s.addEventListener('error', () => {}); s.start(); } } catch { /* deviceorientation covers it */ }
@@ -27,6 +29,7 @@ export class HeadTracker {
   drag(dx, dy) { this.yaw += dx; this.pitch = clamp(this.pitch + dy, this.has ? -0.9 : -1.45, this.has ? 0.9 : 1.45); }
   turn(a) { this.yaw += a; }
   update(dt) {
+    const now = performance.now() / 1000; dt = clamp(now - (this.lastU ?? now), 0.001, 0.5); this.lastU = now; // real time, so the view keeps up even when a frame is slow
     if (this.has) { const sp = this.w.length(), age = performance.now() / 1000 - this.prevT; const k = 1 - Math.exp(-dt * (14 + sp * 160)); this.stable.slerp(this.raw, k); const p = (this._p ??= new Q()), h = clamp(age + this.predict, 0, 0.05) * clamp(sp * 1.6 - 0.12, 0, 1); p.set(this.w.x * h * 0.5, this.w.y * h * 0.5, this.w.z * h * 0.5, 1).normalize(); this.q.copy(this.stable).premultiply(p); if (this.pitch) this.q.multiply((this._r ??= new Q()).setFromAxisAngle(new THREE.Vector3(1, 0, 0), this.pitch)); this.q.premultiply((this._y ??= new Q()).setFromAxisAngle(Y, this.yaw - this.yaw0)); }
     else this.q.setFromEuler(_e.set(this.pitch, this.yaw, 0, 'YXZ')); return this.q;
   }

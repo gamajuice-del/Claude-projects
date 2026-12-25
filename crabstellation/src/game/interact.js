@@ -58,13 +58,16 @@ export class Interact {
   sweep(c) { for (const f of this.G.foes.all) if (!f.safe && f.pos.distanceTo(this.G.player.eye) < 3.1) { const v = this.v.subVectors(f.pos, this.G.player.eye); if (v.normalize().dot(c.ray.direction) > 0.93) return f; } return null; }
   letGo(c, vel) {
     const G = this.G, it = c.held, v = this.v.set(vel[0], vel[1], vel[2]).multiplyScalar(2), sp = v.length(), near = G.altar.over(c.tip) || c.hover?.type === 'altar';
+    // The altar often sits between you and a raider: a forward flick at a foe is a throw, a gentle release is a brick.
+    let foe = false; if (sp > 1.25 && v.dot(G.player.dir) > sp * 0.35) { const d = new V().copy(v).divideScalar(sp).multiplyScalar(0.62).addScaledVector(G.player.dir, 0.38).normalize(); foe = G.foes.all.some((f) => !f.safe && this.w.subVectors(f.pos, c.tip).normalize().dot(d) > 0.84); }
+    if (foe) { this.throwIt(c, v, sp); return; }
     if (it.place > 0 && near && sp < 3.4) { G.altar.place(it, G.altar.quality(0.075)); G.items.kill(it); G.claws.units[c.i].glow = 1; return; }
     if (sp > 1.7) { this.throwIt(c, v, sp); return; }
     if (it.kind === 'sand') { G.items.launch(it, c.tip, v); return; } G.items.launch(it, c.tip, v); it.thrown = false;
   }
   // Throws are read generously: direction is mostly the hand, a little the eyes, and it bends toward a sensible target.
   throwIt(c, v, sp) {
-    const G = this.G, it = c.held, dir = new V().copy(v).normalize().multiplyScalar(0.62).addScaledVector(G.player.dir, 0.38).normalize(); let best = null, bs = 0.9; for (const f of G.foes.all) { if (f.safe) continue; const k = this.w.subVectors(f.pos, c.tip).normalize().dot(dir); if (k > bs) { bs = k; best = f; } }
+    const G = this.G, it = c.held, dir = new V().copy(v).normalize().multiplyScalar(0.62).addScaledVector(G.player.dir, 0.38).normalize(); let best = null, bs = 0.84; for (const f of G.foes.all) { if (f.safe) continue; const k = this.w.subVectors(f.pos, c.tip).normalize().dot(dir); if (k > bs) { bs = k; best = f; } }
     const speed = clamp(sp * 2.1, 9, 24); if (best) { const T = best.pos.distanceTo(c.tip) / speed; G.items.launch(it, c.tip, null, this.w.copy(best.pos).addScaledVector(best.vel, T), speed); } else { const ct = G.castle.group.position, k = this.w.set(ct.x, G.site.y + Math.min(3, G.castle.topY * 0.6), ct.z).sub(c.tip); if (!G.summit.on && k.clone().normalize().dot(dir) > 0.9) G.items.launch(it, c.tip, null, k.add(c.tip), speed); else G.items.launch(it, c.tip, dir.multiplyScalar(speed)); } it.boost = clamp(sp / 5, 1, 2);
   }
   fuse() { const G = this.G, [a, b] = G.player.claws, x = a.held, y = b.held; if (!x || !y || a.task || b.task || a.tip.distanceTo(b.tip) > 0.34) return; const s = x.kind === 'sand' ? [a, b] : y.kind === 'sand' ? [b, a] : null; if (!s) return; const o = s[1].held; if (o.fuse > 1.5 || o.kind === 'bottle') return; G.items.kill(s[0].held); o.fuse = 2; o.place = Math.max(o.place, 1); o.pop = 1; o.t = 0; o.mesh.material.uniforms.uTint.value.set(1.35, 1.2, 0.9, 1); const p = o.pos.clone(); G.fx.sparkle(p, 22, 0x9affea, 2.2); G.fx.ring(p, 0.8, 0x7df0dc, 0.4, false); G.fx.pop(p.clone().setY(p.y + 0.2), 'FUSED x2', { c: 0x7df0dc, s: 0.15 }); G.audio.play('perfect', p, 7); G.buzz(40); G.director.on('fuse'); }

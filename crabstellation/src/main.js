@@ -17,10 +17,11 @@ let G = null, cam = null, camState = 'off', lastHands = null, playing = false, w
 
 async function boot() {
   $('go-vr').disabled = $('go-touch').disabled = true; await (document.fonts?.load?.('700 40px Fredoka') ?? 0)?.catch?.(() => {}); bar(0.2); await nextFrame();
-  let state = null; try { state = await window.claude?.hot?.ready; state = state?.crab ? state.crab : null; } catch { /* no hot reload here */ }
+  let state = null; const hot = window.claude?.hot; if (hot?.ready) state = await new Promise((ok) => { setTimeout(() => ok(null), 1500); try { hot.ready((d) => ok(d?.crab ?? null)); } catch { ok(null); } }); // progress carried over when the page updates itself
+ 
   try { G = new Game($('view'), state ?? load(), { quality: cfg.quality }); } catch (e) { console.error(e); status(/webgl|context/i.test(e.message) ? 'This browser cannot draw 3D (WebGL 2 is off). Try Chrome or Safari.' : 'The beach failed to load: ' + e.message); return; }
   window.crab = G; bar(0.7); applyCfg(); resize(); G.head.pitch = 0.05; G.busy = true; G.fadeTo(1, 1.2, 0xbfe6ff); window.claude?.hot?.snapshot?.(() => ({ crab: G.eco.s }));
-  const s = G.eco.s; if (s.bricks > 0) $('lede').textContent = `Your castle is waiting on ${G.p.name}.`; $('go-vr').disabled = $('go-touch').disabled = false; bar(1); status(mobile ? '' : 'Best on a phone. Here you can play with the mouse.'); requestAnimationFrame(loop);
+  const s = G.eco.s; if (s.bricks > 0) $('lede').textContent = `Your castle is waiting on ${G.p.name}.`; $('go-vr').disabled = $('go-touch').disabled = false; bar(1); let asked = 0; try { asked = +sessionStorage.getItem('crab.asked'); sessionStorage.removeItem('crab.asked'); } catch { /* fine without */ } status(Date.now() - asked < 9e4 ? 'Thanks. Now tap play once more.' : mobile ? '' : 'Best on a phone. Here you can play with the mouse.'); requestAnimationFrame(loop);
 }
 function loop(t) { requestAnimationFrame(loop); if (!G || document.hidden) return; pollPad(); if (!playing) { G.head.yaw = Math.sin(t / 9000) * 0.5 - 0.15; } G.frame(t); if (!$('hands').hidden) drawHands(); }
 function resize() { if (!G) return; const w = innerWidth, h = innerHeight, k = { low: 1.25, mid: 1.75, high: 2 }[cfg.quality]; G.pipe.resize(w, h, Math.min(devicePixelRatio || 1, k)); if (playing && G.mode === 'vr') turnHint(); }
@@ -39,7 +40,8 @@ on('go-set', 'click', () => show('settings', true)); on('go-hands', 'click', asy
 
 /* ---------------------------------------------------------------- permissions and camera */
 // On claude.ai the page asks its host first; anywhere else the browser's own question appears.
-async function askHost(list) { try { const p = await window.claude?.use?.('permissions'); if (p) await p.request(list); } catch { /* the browser will ask, or the feature stays off */ } }
+async function askHost(list) { try { const p = await window.claude?.use?.('permissions'); if (!p) return; try { sessionStorage.setItem('crab.asked', Date.now()); } catch { /* fine without */ } await p.request(list); // may reload the page once
+  } catch { /* the browser will ask, or the feature stays off */ } }
 async function startCamera() {
   if (cfg.cam === 'off') { $('hand-msg').textContent = 'The hand camera is off in Settings'; return false; }
   cam ??= new HandCamera({
@@ -58,7 +60,7 @@ function drawHands() {
 /* ---------------------------------------------------------------- start and stop */
 async function play(mode) {
   G.audio.start(); const motionFirst = !window.claude?.use; let moved = false; if (motionFirst) moved = await G.head.start(); await askHost(mode === 'vr' ? ['camera', 'motion'] : ['motion', 'camera']); if (!motionFirst) moved = await G.head.start();
-  G.setMode(mode); document.body.classList.add('play'); document.body.classList.toggle('vr', mode === 'vr'); $('menu').classList.add('off'); playing = true; G.running = true; if (mode === 'vr') { try { await document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }); await screen.orientation?.lock?.('landscape'); } catch { /* iPhones keep their bars */ } } try { wake = await navigator.wakeLock?.request('screen'); } catch { /* stays optional */ } resize();
+  G.setMode(mode); document.body.classList.add('play'); document.body.classList.toggle('vr', mode === 'vr'); $('menu').classList.add('off'); playing = true; G.running = true; try { sessionStorage.removeItem('crab.asked'); } catch { /* fine without */ } if (mode === 'vr') { try { await document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }); await screen.orientation?.lock?.('landscape'); } catch { /* iPhones keep their bars */ } } try { wake = await navigator.wakeLock?.request('screen'); } catch { /* stays optional */ } resize();
   G.head.yaw = 0; G.head.pitch = moved ? 0 : -0.12; G.head.recentre(); if (!moved) G.head.pitch = -0.12; if (cfg.cam !== 'off' && (mode === 'vr' || mobile)) startCamera(); if (mode === 'vr') { await insert(moved); G.head.recentre(); } G.busy = false; G.greet(); if (mode === 'vr' && !moved) G.toast('No motion sensor found', 'Drag the screen to look around', null, 5);
 }
 function insert(moved) { return new Promise((res) => { show('insert', true); let n = 6, id = 0; const end = () => { clearInterval(id); show('insert', false); res(); }; $('in-skip').onclick = end; const tick = () => { const land = innerWidth > innerHeight; $('in-title').textContent = land ? 'Slide the phone into your headset' : 'Turn your phone sideways'; $('in-text').textContent = land ? 'Leave the back camera uncovered so it can see your hands. Look straight ahead when the count ends.' + (moved ? '' : ' (This page has no motion sensor, so the view will not turn with your head.)') : 'The picture needs the long side for two eyes.'; $('in-count').textContent = land ? n : ''; if (land && --n < 0) end(); }; tick(); id = setInterval(tick, 1000); }); }

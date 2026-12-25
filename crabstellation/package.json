@@ -1,2 +1,11 @@
-{ "name": "crabstellation", "private": true, "type": "module", "version": "1.0.0",
-  "scripts": { "start": "node test/serve.mjs", "test": "node --test test/unit/*.test.mjs" } }
+{
+  "name": "crabstellation",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "scripts": {
+    "start": "node test/serve.mjs",
+    "test": "node --test test/unit/*.test.mjs",
+    "test:play": "node test/hands-play.cjs"
+  }
+}
